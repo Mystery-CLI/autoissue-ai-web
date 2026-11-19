@@ -1,5 +1,5 @@
 import { githubFetch, githubFetchAll } from "@/lib/github";
-import { planIssues, proposeFix } from "@/lib/agent";
+import { proposeFix } from "@/lib/agent";
 import { inspectIssueDiscussion, loadRepositoryInstructions, publishIssueChanges } from "@/lib/github-workflow";
 
 const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", "vendor", "coverage", "target", ".venv"]);
@@ -30,28 +30,16 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
   const hasPr = pulls.some((p) => new RegExp(`(?:^|[^\\w])#${issueNumber}(?:\\b|$)`, "i").test(`${p.title}\n${p.body || ""}`));
   if (hasPr || discussion.linkedPullRequest) throw new Error("An existing linked pull request was found. Skipping to avoid duplicates.");
   if (issue.locked) throw new Error("This issue conversation is locked. AutoIssue will not modify it.");
-  progress("analyzing", "Inspecting the repository and locating relevant source files.");
+  progress("finding_files", "Finding the few source files most relevant to this issue.");
   const base = repo.default_branch;
   const ref = await githubFetch<any>(`/repos/${fullName}/git/ref/heads/${encodeURIComponent(base).replaceAll("%2F", "/")}`);
   const commit = await githubFetch<any>(`/repos/${fullName}/git/commits/${ref.object.sha}`);
   const tree = await githubFetch<any>(`/repos/${fullName}/git/trees/${commit.tree.sha}?recursive=1`);
   if (tree.truncated) throw new Error("Repository tree is too large to safely scan in one pass. Narrow the repository or try a smaller project.");
   const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
-  const candidates = pickFiles(tree.tree || [], issue);
-  const contents: { path: string; content: string }[] = [];
-  for (const file of candidates) {
-    if (file.size > 12000) continue;
-    try {
-      const blob = await githubFetch<any>(`/repos/${fullName}/git/blobs/${file.sha}`);
-      if (blob.encoding !== "base64") continue;
-      const text = Buffer.from(blob.content.replace(/\n/g, ""), "base64").toString("utf8");
-      if (text.includes("\u0000") || text.length > 12000) continue;
-      contents.push({ path: file.path, content: text });
-    } catch { /* skip unreadable candidate */ }
-    if (contents.length >= 8 || contents.reduce((sum, file) => sum + file.content.length, 0) >= 60000) break;
-  }
+  const contents = await readIssueFiles(fullName, tree.tree || [], issue);
   if (!contents.length) throw new Error("No suitable source files could be read. AutoIssue will not guess a fix.");
-  progress("fixing", "Preparing and reviewing a proposed code change.");
+  progress("writing_fix", "Asking the AI model for a small, direct fix.");
   const proposal = await proposeFix(issue, contents, { discussion: discussion.comments, timeline: discussion.timeline, repositoryInstructions: instructions });
   if (proposal.skip) { progress("needs_attention", proposal.reason || "The issue needs human review."); return { status: "skipped", reason: proposal.reason }; }
   const allowed = new Map(contents.map((f) => [f.path, f.content]));
@@ -63,7 +51,7 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
   }
   const branch = `autoissue/issue-${issueNumber}-${Date.now().toString(36)}`;
   const body = `## Summary\n${proposal.summary}\n\nCloses #${issueNumber}\n\n---\n**Created by AutoIssue AI after your explicit approval.**\n\n- Tests: not run (disabled by project policy)\n- Builds: not run (disabled by project policy)\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.`;
-  progress("creating_pr", "Code changes are ready. Creating the branch and pull request.");
+  progress("saving_changes", "Saving the proposed code changes to a new branch.");
   const published = await publishIssueChanges({
     fullName, repo, base, baseSha: ref.object.sha, baseTreeSha: commit.tree.sha,
     branch, title: `Fix #${issueNumber}: ${issue.title}`.slice(0, 250), body, changes, issueNumbers: [issueNumber],
@@ -76,19 +64,19 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
 type CombinedIssueResult = { issue: number; status: "created" | "needs_attention"; summary?: string; plan: string[]; reason?: string };
 
 async function readIssueFiles(fullName: string, tree: any[], issue: any) {
-  const candidates = pickFiles(tree, issue).filter((file) => file.size <= 12000).slice(0, 12);
+  const candidates = pickFiles(tree, issue).filter((file) => file.size <= 8000).slice(0, 8);
   const blobs = await Promise.allSettled(candidates.map(async (file) => {
     const blob = await githubFetch<any>("/repos/" + fullName + "/git/blobs/" + file.sha);
     if (blob.encoding !== "base64") return null;
     const content = Buffer.from(blob.content.replace(/\n/g, ""), "base64").toString("utf8");
-    if (content.includes("\u0000") || content.length > 12000) return null;
+    if (content.includes("\u0000") || content.length > 8000) return null;
     return { path: file.path, content };
   }));
   const selected: { path: string; content: string }[] = [];
   let total = 0;
   for (const item of blobs) {
     if (item.status !== "fulfilled" || !item.value) continue;
-    if (selected.length >= 8 || total + item.value.content.length > 60000) break;
+    if (selected.length >= 5 || total + item.value.content.length > 30000) break;
     selected.push(item.value); total += item.value.content.length;
   }
   return selected;
@@ -117,10 +105,7 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
   const commit = await githubFetch<any>("/repos/" + fullName + "/git/commits/" + ref.object.sha);
   const tree = await githubFetch<any>("/repos/" + fullName + "/git/trees/" + commit.tree.sha + "?recursive=1");
   if (tree.truncated) throw new Error("Repository tree is too large to safely scan in one pass.");
-  for (const issue of issues) progress(issue.number, "planning", "Breaking the request into implementation tasks.");
-  const issuePlans = await planIssues(issues);
-  const plansByIssue = new Map(issuePlans.map((plan) => [plan.issueNumber, plan]));
-  const orderedIssues = issuePlans.map((plan) => issues.find((issue) => issue.number === plan.issueNumber)).filter(Boolean) as any[];
+  const orderedIssues = issues;
   const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
   const issueResults: CombinedIssueResult[] = [];
   const combined = new Map<string, { content: string; issue: number }>();
@@ -130,28 +115,28 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
   for (let start = 0; start < orderedIssues.length; start += 3) {
     const batch = orderedIssues.slice(start, start + 3);
     const batchResults = await Promise.allSettled(batch.map(async (issue) => {
-      progress(issue.number, "analyzing", "Finding the relevant files and understanding the existing implementation.");
+      progress(issue.number, "finding_files", "Finding the few source files most relevant to this issue.");
       const index = issues.findIndex((item) => item.number === issue.number);
       const files = await readIssueFiles(fullName, tree.tree || [], issue);
       if (!files.length) throw new Error("No suitable source files could be read from the repository.");
       const discussion = discussions[index];
-      progress(issue.number, "fixing", "Implementing the planned change and checking it against repository rules.");
-      const proposal = await proposeFix(issue, files, { discussion: discussion?.comments || [], timeline: discussion?.timeline || [], repositoryInstructions: instructions, plan: plansByIssue.get(issue.number) });
+      progress(issue.number, "writing_fix", "The AI model is writing a focused fix.");
+      const proposal = await proposeFix(issue, files, { discussion: discussion?.comments || [], timeline: discussion?.timeline || [], repositoryInstructions: instructions });
       return { issue, files, proposal };
     }));
     for (let i = 0; i < batchResults.length; i++) {
       const outcome = batchResults[i];
       const issue = batch[i];
       if (outcome.status === "rejected") {
-        const reason = outcome.reason instanceof Error ? outcome.reason.message : "Implementation failed after planning.";
+        const reason = outcome.reason instanceof Error ? outcome.reason.message : "The issue could not be fixed by the model.";
         progress(issue.number, "needs_attention", reason);
-        issueResults.push({ issue: issue.number, status: "needs_attention", plan: plansByIssue.get(issue.number)?.tasks || [], reason });
+        issueResults.push({ issue: issue.number, status: "needs_attention", plan: [], reason });
         continue;
       }
       const proposal = outcome.value.proposal;
       if (proposal.skip) {
         progress(issue.number, "needs_attention", proposal.reason || "The issue needs human review.");
-        issueResults.push({ issue: issue.number, status: "needs_attention", plan: proposal.plan?.length ? proposal.plan : (plansByIssue.get(issue.number)?.tasks || []), reason: proposal.reason });
+        issueResults.push({ issue: issue.number, status: "needs_attention", plan: proposal.plan?.length ? proposal.plan : ([]), reason: proposal.reason });
         continue;
       }
       const allowed = new Map(outcome.value.files.map((file) => [file.path, file.content]));
@@ -164,10 +149,10 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
         if (existing && existing.content !== change.content) { conflict = "Its proposed edit conflicts with issue #" + existing.issue + " in " + change.path + "."; break; }
         staged.set(change.path, change.content);
       }
-      if (conflict) { progress(issue.number, "needs_attention", conflict); issueResults.push({ issue: issue.number, status: "needs_attention", plan: proposal.plan?.length ? proposal.plan : (plansByIssue.get(issue.number)?.tasks || []), reason: conflict }); continue; }
+      if (conflict) { progress(issue.number, "needs_attention", conflict); issueResults.push({ issue: issue.number, status: "needs_attention", plan: proposal.plan?.length ? proposal.plan : ([]), reason: conflict }); continue; }
       for (const [path, content] of staged) combined.set(path, { content, issue: issue.number });
       progress(issue.number, "ready_for_pr", "Safe changes prepared; waiting for the combined pull request.");
-      issueResults.push({ issue: issue.number, status: "created", summary: proposal.summary, plan: proposal.plan?.length ? proposal.plan : (plansByIssue.get(issue.number)?.tasks || []) });
+      issueResults.push({ issue: issue.number, status: "created", summary: proposal.summary, plan: proposal.plan?.length ? proposal.plan : ([]) });
     }
   }
 
@@ -185,7 +170,7 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
     ? "- [x] #" + item.issue + ": " + (item.summary || "Implemented") + "\n  - Tasks: " + (item.plan.join("; ") || "Implementation completed")
     : "- [ ] #" + item.issue + ": NEEDS ATTENTION — " + (item.reason || "Blocked") + "\n  - Tasks: " + (item.plan.join("; ") || "Further investigation required")).join("\n");
   const body = "## Selected issue coverage\n" + report + "\n\n## Implemented issues\n" + completed.map((item) => "- #" + item.issue + ": " + (item.summary || "Implemented")).join("\n") + "\n\n" + closes + "\n\n---\n**Created by AutoIssue AI after your explicit approval.**\n\n- Every selected issue is accounted for above; unchecked items are not claimed as fixed.\n- Tests: not run (disabled by project policy)\n- Builds: not run (disabled by project policy)\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.";
-  for (const item of completed) progress(item.issue, "creating_pr", "Changes are ready. Publishing the combined branch and pull request.");
+  for (const item of completed) progress(item.issue, "saving_changes", "Saving the completed fixes to a new branch.");
   const published = await publishIssueChanges({
     fullName, repo, base, baseSha: ref.object.sha, baseTreeSha: commit.tree.sha, branch,
     title: "Fix " + completed.length + " of " + issues.length + " selected issue(s): " + issues.map((issue) => "#" + issue.number).join(", "),
