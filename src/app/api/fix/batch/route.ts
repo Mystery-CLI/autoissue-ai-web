@@ -35,7 +35,7 @@ export async function POST(request: NextRequest) {
       async start(controller) {
         const terminal = new Set<number>();
         const emit = (event: { type: "progress"; progress: ProgressEvent } | { type: "result"; result: any } | { type: "error"; error: string } | { type: "done" }) => {
-          controller.enqueue(encoder.encode(JSON.stringify(event) + "\\n"));
+          controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
         };
         const onProgress = (progress: ProgressEvent) => {
           if (progress.stage === "completed" || progress.stage === "needs_attention") terminal.add(progress.issue);
