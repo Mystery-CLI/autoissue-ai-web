@@ -28,12 +28,22 @@ export default function Home(){
   const item=repos[index];if(!item||item.running||!item.scan.eligibleIssues.length)return;
   const ok=window.confirm(`Approve AutoIssue AI to fix all ${item.scan.eligibleIssues.length} eligible issue(s) in ${item.scan.repository}, one at a time, and create pull requests?\n\nNo tests or builds will run. No pull requests will be merged.`);
   if(!ok)return;
-  setError('');setNotice(`Working through ${item.scan.repository}…`);
+  setError('');setNotice(`Recording approval for ${item.scan.repository}…`);
+  const issues=item.scan.eligibleIssues;
+  let approvalTokens:string[];
+  try{
+   const approvalResponse=await fetch('/api/approve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({repository:item.scan.repository,issueNumbers:issues.map(issue=>issue.number)})});
+   const approvalData=await approvalResponse.json();
+   if(!approvalResponse.ok)throw new Error(approvalData.error||'Could not record batch approval.');
+   approvalTokens=approvalData.approvals;
+   if(!Array.isArray(approvalTokens)||approvalTokens.length!==issues.length)throw new Error('The server returned an incomplete approval. Please try again.');
+  }catch(e){setError(e instanceof Error?e.message:'Could not record batch approval.');setNotice('');return;}
+  setNotice(`Working through ${item.scan.repository}…`);
   setRepos(old=>old.map((r,i)=>i===index?{...r,running:true,progress:0,results:[]}:r));
-  const results:Result[]=[];const issues=item.scan.eligibleIssues;
+  const results:Result[]=[];
   for(let i=0;i<issues.length;i++){
    const issue=issues[i];setRepos(old=>old.map((r,j)=>j===index?{...r,progress:i,results:[...results]}:r));
-   try{const res=await fetch('/api/fix',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({repository:item.scan.repository,issueNumber:issue.number})});const data=await res.json();if(!res.ok)throw new Error(data.error||'Fix failed.');results.push({issue:issue.number,title:issue.title,status:data.status,pullRequestUrl:data.pullRequestUrl,reason:data.reason});}
+   try{const res=await fetch('/api/fix',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({repository:item.scan.repository,issueNumber:issue.number,approvalToken:approvalTokens[i]})});const data=await res.json();if(!res.ok)throw new Error(data.error||'Fix failed.');results.push({issue:issue.number,title:issue.title,status:data.status,pullRequestUrl:data.pullRequestUrl,reason:data.reason});}
    catch(e){results.push({issue:issue.number,title:issue.title,status:'error',error:e instanceof Error?e.message:'Unexpected error'});}
    setRepos(old=>old.map((r,j)=>j===index?{...r,progress:i+1,results:[...results]}:r));
   }
