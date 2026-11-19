@@ -6,6 +6,9 @@ import { createCombinedIssuePullRequest, createIssuePullRequest } from "@/lib/fi
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
+type ProgressEvent = { issue: number; stage: string; message: string };
+const encoder = new TextEncoder();
+
 export async function POST(request: NextRequest) {
   try {
     const session = await getSession();
@@ -28,20 +31,56 @@ export async function POST(request: NextRequest) {
       if (!valid) return NextResponse.json({ error: `Approval for issue #${item.issueNumber} is invalid or expired. Please approve again.` }, { status: 403 });
     }
 
-    if (mode === "combined") {
-      const result = await createCombinedIssuePullRequest(repository, approvals.map((item) => item.issueNumber));
-      return NextResponse.json({ mode, result });
-    }
-
-    const results = [];
-    for (const item of approvals) {
-      try {
-        results.push({ issue: item.issueNumber, ...(await createIssuePullRequest(repository, item.issueNumber)) });
-      } catch (error) {
-        results.push({ issue: item.issueNumber, status: "error", error: error instanceof Error ? error.message : "Fix failed." });
-      }
-    }
-    return NextResponse.json({ mode, results });
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const terminal = new Set<number>();
+        const emit = (event: { type: "progress"; progress: ProgressEvent } | { type: "result"; result: any } | { type: "error"; error: string } | { type: "done" }) => {
+          controller.enqueue(encoder.encode(JSON.stringify(event) + "\\n"));
+        };
+        const onProgress = (progress: ProgressEvent) => {
+          if (progress.stage === "completed" || progress.stage === "needs_attention") terminal.add(progress.issue);
+          emit({ type: "progress", progress });
+        };
+        try {
+          if (mode === "combined") {
+            const result = await createCombinedIssuePullRequest(repository, approvals.map((item) => item.issueNumber), onProgress);
+            emit({ type: "result", result: { mode, result } });
+          } else {
+            const results = [];
+            for (const item of approvals) {
+              try {
+                const result = await createIssuePullRequest(repository, item.issueNumber, onProgress);
+                results.push({ issue: item.issueNumber, ...result });
+                if (result.status === "skipped" && !terminal.has(item.issueNumber)) {
+                  onProgress({ issue: item.issueNumber, stage: "needs_attention", message: result.reason || "This issue needs human attention." });
+                }
+              } catch (error) {
+                const message = error instanceof Error ? error.message : "Fix failed.";
+                onProgress({ issue: item.issueNumber, stage: "needs_attention", message });
+                results.push({ issue: item.issueNumber, status: "error", error: message });
+              }
+            }
+            emit({ type: "result", result: { mode, results } });
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Batch fix failed.";
+          for (const item of approvals) {
+            if (!terminal.has(item.issueNumber)) onProgress({ issue: item.issueNumber, stage: "needs_attention", message });
+          }
+          emit({ type: "error", error: message });
+        } finally {
+          emit({ type: "done" });
+          controller.close();
+        }
+      },
+    });
+    return new NextResponse(stream, {
+      headers: {
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
+      },
+    });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Batch fix failed." }, { status: 400 });
   }
