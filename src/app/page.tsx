@@ -6,7 +6,7 @@ import { Bot, Github, GitPullRequest, ShieldCheck, Sparkles, AlertCircle, Extern
 type Issue = { number:number; title:string; body:string|null; url:string; labels:string[]; updatedAt:string; status?:"eligible"|"already_has_pr"|"needs_review" };
 type RepoScan = { repository:string; description:string|null; defaultBranch:string; totalOpenIssues:number; alreadyHasPr:number; assignedIssues:Issue[]; eligibleIssues:Issue[]; scanError?:string; scanWarnings?:{issueNumber:number;message:string}[] };
 type ScanResult = { account:string; assignedOpenIssueCount:number; repositoriesScanned:number; repositories:RepoScan[]; eligibleIssueCount:number };
-type Output = { repository:string; issue?:number; status:string; pullRequestUrl?:string; error?:string; reason?:string };
+type Output = { repository:string; issue?:number; status:string; pullRequestUrl?:string; error?:string; reason?:string; solvedIssues?:number };
 type IssueProgress = { repository:string; issue:number; stage:string; message:string };
 type ProgressEvent = { issue:number; stage:string; message:string };
 
@@ -143,7 +143,7 @@ export default function Home() {
           setNotice("Creating one combined PR for "+repository+"…");
           const response=await fetch("/api/fix/batch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({repository,mode,approvals})});
           const data=await readProgressResponse(response,(event)=>updateIssueProgress(repository,event));
-          if(data.result?.status==="created")results.push({repository,status:"created",pullRequestUrl:data.result.pullRequestUrl,reason:"Implemented issues "+(data.result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")});
+          if(data.result?.status==="created")results.push({repository,status:"created",pullRequestUrl:data.result.pullRequestUrl,solvedIssues:(data.result.includedIssues||[]).length,reason:"Implemented issues "+(data.result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")});
           for(const item of data.result?.issueResults||[]) if(item.status==="needs_attention") results.push({repository,issue:item.issue,status:"needs_attention",reason:(item.reason||"Needs attention")+(item.plan?.length?" · Plan: "+item.plan.join("; "):"")});
           if(data.result?.status!=="created" && !data.result?.issueResults?.length)results.push({repository,status:"needs_attention",reason:data.result?.reason||"No safe changes were produced."});
         } else {
@@ -158,7 +158,7 @@ export default function Home() {
         setOutputs([...results]);
       }
       const created=results.filter(r=>r.status==="created").length;
-      const solved=progress.filter(item=>item.stage==="completed").length;
+      const solved=results.reduce((sum,r)=>sum+(r.status==="created"?(r.issue?1:(r.solvedIssues||0)):0),0);
       setNotice("Finished. "+solved+" issue(s) solved; created "+created+" pull request(s). Review each PR before merging.");
       setSelected([]);
     } catch(e) {setError(e instanceof Error?e.message:"Could not create pull requests.");setNotice("");}
