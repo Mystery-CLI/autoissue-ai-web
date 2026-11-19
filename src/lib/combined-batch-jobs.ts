@@ -77,7 +77,7 @@ export async function finalizeCombinedJob(job: BatchJob) {
   if (job.current_index < job.issue_numbers.length) throw new Error("The selected issues are not all processed yet.");
   const result = await publishPreparedCombinedBatch({
     fullName: job.repository, issueNumbers: job.issue_numbers, base: job.base_branch,
-    baseSha: job.base_sha, baseTreeSha: job.base_tree_sha,
+    baseSha: job.base_sha, baseTreeSha: job.base_tree_sha, jobId: job.id,
     issueResults: job.issue_results, changes: job.changes,
   });
   const progress = (job.progress || []).map((item: any) => ({
