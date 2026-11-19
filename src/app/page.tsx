@@ -91,19 +91,36 @@ export default function Home() {
     };
     syncProgress(job.progress);
     while(job.current_index<job.issue_numbers.length) {
-      let response:Response;
-      try {
-        response=await fetch("/api/fix/batch/step",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId})});
-      } catch {
-        response=await fetch("/api/fix/batch/step",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId})});
+      let data:any=null;
+      let lastError:unknown=null;
+      for(let attempt=0;attempt<3&&!data;attempt++) {
+        try {
+          const response=await fetch("/api/fix/batch/step",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId})});
+          data=await readApiResponse(response);
+        } catch(e) {
+          lastError=e;
+          if(attempt<2) await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));
+        }
       }
-      const data=await readApiResponse(response);
-      job=data.job;
+      if(!data) throw lastError instanceof Error?lastError:new Error("Could not continue the saved batch.");
+      const nextJob=data.job;
+      if(nextJob.current_index===job.current_index) await new Promise(resolve=>setTimeout(resolve,1500));
+      job=nextJob;
       syncProgress(job.progress);
       setNotice("Processed "+job.current_index+" of "+job.issue_numbers.length+" issues for "+repository+". Preparing one combined PR…");
     }
-    const finalResponse=await fetch("/api/fix/batch/finalize",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId})});
-    const finalData=await readApiResponse(finalResponse);
+    let finalData:any=null;
+    let finalError:unknown=null;
+    for(let attempt=0;attempt<3&&!finalData;attempt++) {
+      try {
+        const finalResponse=await fetch("/api/fix/batch/finalize",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId})});
+        finalData=await readApiResponse(finalResponse);
+      } catch(e) {
+        finalError=e;
+        if(attempt<2) await new Promise(resolve=>setTimeout(resolve,1500*(attempt+1)));
+      }
+    }
+    if(!finalData) throw finalError instanceof Error?finalError:new Error("Could not publish the combined pull request.");
     const result=finalData.result||{};
     if(result.status==="created") {
       setOutputs(old=>[...old,{repository,status:"created",pullRequestUrl:result.pullRequestUrl,solvedIssues:(result.includedIssues||[]).length,reason:"Implemented issues "+(result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")}]);
@@ -192,6 +209,7 @@ export default function Home() {
           setNotice("Creating one combined PR for "+repository+"…");
           const response=await fetch("/api/fix/batch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({repository,mode,approvals})});
           const started=await readApiResponse(response);
+          localStorage.setItem("autoissue_active_combined_job",JSON.stringify({jobId:started.jobId,repository}));
           const result=await resumeCombinedJob(started.jobId,repository);
           if(result.status==="created")results.push({repository,status:"created",pullRequestUrl:result.pullRequestUrl,solvedIssues:(result.includedIssues||[]).length,reason:"Implemented issues "+(result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")});
           for(const item of result.issueResults||[]) if(item.status==="needs_attention") results.push({repository,issue:item.issue,status:"needs_attention",reason:(item.reason||"Needs attention")+(item.plan?.length?" · Plan: "+item.plan.join("; "):"")});
