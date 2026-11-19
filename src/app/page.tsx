@@ -8,6 +8,18 @@ type RepoScan = { repository:string; description:string|null; defaultBranch:stri
 type ScanResult = { account:string; repositoriesScanned:number; repositories:RepoScan[]; eligibleIssueCount:number };
 type Output = { repository:string; issue?:number; status:string; pullRequestUrl?:string; error?:string; reason?:string };
 
+async function readApiResponse(response: Response): Promise<any> {
+  const raw = await response.text();
+  let data: any;
+  try { data = raw ? JSON.parse(raw) : {}; }
+  catch {
+    const excerpt = raw.replace(/\\s+/g, " ").slice(0, 240);
+    throw new Error("Server returned a non-JSON response (HTTP " + response.status + "). " + (excerpt || "The server returned an empty response."));
+  }
+  if (!response.ok) throw new Error(data.error || ("Request failed with HTTP " + response.status + "."));
+  return data;
+}
+
 export default function Home() {
   const [user,setUser] = useState<{login:string;avatar_url?:string}|null>(null);
   const [loadingAuth,setLoadingAuth] = useState(true);
@@ -23,8 +35,7 @@ export default function Home() {
   useEffect(() => {
     let active = true;
     fetch("/api/auth/me",{cache:"no-store"}).then(async r => {
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.error || "Could not verify GitHub session.");
+      const d = await readApiResponse(r);
       if (active) setUser(d.user || null);
     }).catch(e => { if(active) setError(e instanceof Error ? e.message : "Could not verify GitHub session."); })
       .finally(() => { if(active) setLoadingAuth(false); });
@@ -51,8 +62,7 @@ export default function Home() {
     setScanning(true);setError("");setNotice("Scanning repositories and finding your assigned open issues…");setOutputs([]);setSelected([]);
     try {
       const response = await fetch("/api/scan-account",{cache:"no-store"});
-      const data = await response.json();
-      if(!response.ok) throw new Error(data.error || "Account scan failed.");
+      const data = await readApiResponse(response);
       setScan(data);
       setNotice("Scanned "+data.repositoriesScanned+" repositories. Found "+data.eligibleIssueCount+" assigned issue(s) without an existing PR reference.");
     } catch(e) {setError(e instanceof Error?e.message:"Could not scan your GitHub account.");setNotice("");}
@@ -60,44 +70,41 @@ export default function Home() {
   }
 
   function toggleIssue(key:string) {
-    setSelected(old => old.includes(key) ? old.filter(x=>x!==key) : old.length>=100 ? old : [...old,key]);
+    setSelected(old => old.includes(key) ? old.filter(x=>x!==key) : old.length>=250 ? old : [...old,key]);
   }
   function toggleRepo(repo:RepoScan) {
     const keys=repo.eligibleIssues.map(issue=>issueKey(repo.repository,issue.number));
     const all=keys.every(key=>selected.includes(key));
     if(all){setSelected(old=>old.filter(key=>!keys.includes(key)));}
-    else {setSelected(old=>[...old,...keys.filter(key=>!old.includes(key)) ].slice(0,100));}
+    else {setSelected(old=>[...old,...keys.filter(key=>!old.includes(key)) ].slice(0,250));}
   }
 
   async function createPullRequests() {
     if(!scan || !selected.length)return;
     const grouped=[...selectedByRepo.entries()];
-    if(mode==="combined" && grouped.some(([,numbers])=>numbers.length>10)){
-      setError("One combined PR supports up to 10 issues in each repository. Select fewer issues.");return;
+    if(mode==="combined" && grouped.some(([,numbers])=>numbers.length>50)){
+      setError("One combined PR supports up to 50 issues in each repository. Select fewer issues per repository.");return;
     }
     setWorking(true);setError("");setNotice("Getting approval tokens…");setOutputs([]);
     const results:Output[]=[];
     try {
       for(const [repository,numbers] of grouped) {
         const approvalResponse=await fetch("/api/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({repository,issueNumbers:numbers})});
-        const approvalData=await approvalResponse.json();
-        if(!approvalResponse.ok)throw new Error(approvalData.error||"Could not approve selected issues.");
+        const approvalData=await readApiResponse(approvalResponse);
         const approvals=numbers.map((issueNumber:number,i:number)=>({issueNumber,token:approvalData.approvals[i]}));
         if(mode==="combined") {
           setNotice("Creating one combined PR for "+repository+"…");
           const response=await fetch("/api/fix/batch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({repository,mode,approvals})});
-          const data=await response.json();
-          if(!response.ok)throw new Error(data.error||"Combined PR creation failed.");
-          if(data.result?.status==="created")results.push({repository,status:"created",pullRequestUrl:data.result.pullRequestUrl,reason:"Includes issues "+(data.result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")});
-          else results.push({repository,status:"skipped",reason:data.result?.reason||"No safe fixes were proposed."});
-          for(const skipped of data.result?.skipped||[])results.push({repository,issue:skipped.issue,status:"skipped",reason:skipped.reason});
+          const data=await readApiResponse(response);
+          if(data.result?.status==="created")results.push({repository,status:"created",pullRequestUrl:data.result.pullRequestUrl,reason:"Implemented issues "+(data.result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")});
+          for(const item of data.result?.issueResults||[]) if(item.status==="needs_attention") results.push({repository,issue:item.issue,status:"needs_attention",reason:(item.reason||"Needs attention")+(item.plan?.length?" · Plan: "+item.plan.join("; "):"")});
+          if(data.result?.status!=="created" && !data.result?.issueResults?.length)results.push({repository,status:"needs_attention",reason:data.result?.reason||"No safe changes were produced."});
         } else {
           setNotice("Creating separate PRs for selected issues in "+repository+"…");
           for(let start=0;start<approvals.length;start+=10) {
             const chunk=approvals.slice(start,start+10);
             const response=await fetch("/api/fix/batch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({repository,mode,approvals:chunk})});
-            const data=await response.json();
-            if(!response.ok)throw new Error(data.error||"Separate PR creation failed.");
+            const data=await readApiResponse(response);
             for(const item of data.results||[])results.push({repository,...item});
           }
         }
@@ -144,7 +151,7 @@ export default function Home() {
           <button className="btn btn-primary" disabled={working||!selectedCount} onClick={()=>{if(window.confirm("Approve AutoIssue AI to fix "+selectedCount+" selected issue(s) and create "+(mode==="combined"?"one combined PR per repository":"separate PRs")+"? No tests or builds will run. Nothing will be merged."))createPullRequests();}}>{working?<><span className="spinner"/> Creating PRs…</>:<><GitPullRequest size={16} style={{verticalAlign:"middle",marginRight:7}}/>Approve & create pull requests</>}</button>
         </div>}
       </section>}
-      {outputs.length>0&&<section style={{marginTop:24}}><h2 style={{font:"700 18px Manrope",marginBottom:12}}>Pull request results</h2><div className="repo-card">{outputs.map((result,i)=><div className="issue" key={i}><div style={{flex:1}}><div className="issue-title">{result.repository}{result.issue?" · #"+result.issue:""}</div><div className={"status "+(result.status==="created"?"good":"warn")}>{result.status==="created"?"Pull request created":result.status==="skipped"?"Skipped":"Needs attention"}</div>{(result.reason||result.error)&&<div className="repo-meta">{result.reason||result.error}</div>}</div>{result.pullRequestUrl&&<a className="btn btn-secondary" href={result.pullRequestUrl} target="_blank" rel="noreferrer" style={{textDecoration:"none"}}><GitPullRequest size={15} style={{verticalAlign:"middle",marginRight:6}}/>Open PR</a>}</div>)}</div></section>}
+      {outputs.length>0&&<section style={{marginTop:24}}><h2 style={{font:"700 18px Manrope",marginBottom:12}}>Pull request results</h2><div className="repo-card">{outputs.map((result,i)=><div className="issue" key={i}><div style={{flex:1}}><div className="issue-title">{result.repository}{result.issue?" · #"+result.issue:""}</div><div className={"status "+(result.status==="created"?"good":"warn")}>{result.status==="created"?"Pull request created":result.status==="needs_attention"?"Needs attention":"Failed"}</div>{(result.reason||result.error)&&<div className="repo-meta">{result.reason||result.error}</div>}</div>{result.pullRequestUrl&&<a className="btn btn-secondary" href={result.pullRequestUrl} target="_blank" rel="noreferrer" style={{textDecoration:"none"}}><GitPullRequest size={15} style={{verticalAlign:"middle",marginRight:6}}/>Open PR</a>}</div>)}</div></section>}
     </>}
     <footer className="footer">AutoIssue AI · Human approval first · Small fixes only · No tests or builds · Never merges pull requests</footer>
   </main>;

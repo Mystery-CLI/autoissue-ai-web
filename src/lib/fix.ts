@@ -64,72 +64,106 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
 }
 
 
+type CombinedIssueResult = { issue: number; status: "created" | "needs_attention"; summary?: string; plan: string[]; reason?: string };
+
+async function readIssueFiles(fullName: string, tree: any[], issue: any) {
+  const candidates = pickFiles(tree, issue).filter((file) => file.size <= 12000).slice(0, 12);
+  const blobs = await Promise.allSettled(candidates.map(async (file) => {
+    const blob = await githubFetch<any>("/repos/" + fullName + "/git/blobs/" + file.sha);
+    if (blob.encoding !== "base64") return null;
+    const content = Buffer.from(blob.content.replace(/\n/g, ""), "base64").toString("utf8");
+    if (content.includes("\u0000") || content.length > 12000) return null;
+    return { path: file.path, content };
+  }));
+  const selected: { path: string; content: string }[] = [];
+  let total = 0;
+  for (const item of blobs) {
+    if (item.status !== "fulfilled" || !item.value) continue;
+    if (selected.length >= 8 || total + item.value.content.length > 60000) break;
+    selected.push(item.value); total += item.value.content.length;
+  }
+  return selected;
+}
+
 export async function createCombinedIssuePullRequest(fullName: string, issueNumbers: number[]) {
-  if (!issueNumbers.length || issueNumbers.length > 10) throw new Error("Select between 1 and 10 issues for one combined pull request.");
+  if (!issueNumbers.length || issueNumbers.length > 50) throw new Error("Select between 1 and 50 issues for one combined pull request.");
   const [repo, issues, pulls, discussions] = await Promise.all([
-    githubFetch<any>(`/repos/${fullName}`),
-    Promise.all(issueNumbers.map((number) => githubFetch<any>(`/repos/${fullName}/issues/${number}`))),
-    githubFetchAll<any>(`/repos/${fullName}/pulls?state=all`),
+    githubFetch<any>("/repos/" + fullName),
+    Promise.all(issueNumbers.map((number) => githubFetch<any>("/repos/" + fullName + "/issues/" + number))),
+    githubFetchAll<any>("/repos/" + fullName + "/pulls?state=all"),
     Promise.all(issueNumbers.map((number) => inspectIssueDiscussion(fullName, number))),
   ]);
   const base = repo.default_branch;
-  for (const issue of issues) {
-    if (issue.pull_request || issue.state !== "open") throw new Error(`Issue #${issue.number} is no longer an open issue.`);
-    const discussionIndex = issues.findIndex((item) => item.number === issue.number);
-    if (discussions[discussionIndex]?.linkedPullRequest || pulls.some((pr) => new RegExp(`(?:^|[^\\w])#${issue.number}(?:\\b|$)`, "i").test(`${pr.title}\n${pr.body || ""}`))) {
-      throw new Error(`Issue #${issue.number} already has a linked pull request. Refresh the scan first.`);
-    }
-    if (issue.locked) throw new Error(`Issue #${issue.number} has a locked conversation.`);
+  for (let i = 0; i < issues.length; i++) {
+    const issue = issues[i];
+    if (issue.pull_request || issue.state !== "open") throw new Error("Issue #" + issue.number + " is no longer an open issue.");
+    const textLinked = pulls.some((pr) => new RegExp("(?:^|[^\\w])#" + issue.number + "(?:\\b|$)", "i").test((pr.title || "") + "\n" + (pr.body || "")));
+    if (discussions[i]?.linkedPullRequest || textLinked) throw new Error("Issue #" + issue.number + " already has a linked pull request. Refresh the scan first.");
+    if (issue.locked) throw new Error("Issue #" + issue.number + " has a locked conversation.");
   }
-  const ref = await githubFetch<any>(`/repos/${fullName}/git/ref/heads/${encodeURIComponent(base).replaceAll("%2F", "/")}`);
-  const commit = await githubFetch<any>(`/repos/${fullName}/git/commits/${ref.object.sha}`);
-  const tree = await githubFetch<any>(`/repos/${fullName}/git/trees/${commit.tree.sha}?recursive=1`);
+  const ref = await githubFetch<any>("/repos/" + fullName + "/git/ref/heads/" + encodeURIComponent(base).replaceAll("%2F", "/"));
+  const commit = await githubFetch<any>("/repos/" + fullName + "/git/commits/" + ref.object.sha);
+  const tree = await githubFetch<any>("/repos/" + fullName + "/git/trees/" + commit.tree.sha + "?recursive=1");
   if (tree.truncated) throw new Error("Repository tree is too large to safely scan in one pass.");
   const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
-  const combined = new Map<string, { content: string; issueNumbers: number[] }>();
-  const skipped: { issue: number; reason: string }[] = [];
-  const summaries: string[] = [];
+  const issueResults: CombinedIssueResult[] = [];
+  const combined = new Map<string, { content: string; issue: number }>();
 
-  for (const issue of issues) {
-    const candidates = pickFiles(tree.tree || [], issue);
-    const contents: { path: string; content: string }[] = [];
-    for (const file of candidates) {
-      if (file.size > 12000) continue;
-      try {
-        const blob = await githubFetch<any>(`/repos/${fullName}/git/blobs/${file.sha}`);
-        if (blob.encoding !== "base64") continue;
-        const text = Buffer.from(blob.content.replace(/\n/g, ""), "base64").toString("utf8");
-        if (text.includes("\u0000") || text.length > 12000) continue;
-        contents.push({ path: file.path, content: text });
-      } catch { /* skip unreadable candidate */ }
-      if (contents.length >= 8 || contents.reduce((sum, file) => sum + file.content.length, 0) >= 60000) break;
-    }
-    if (!contents.length) { skipped.push({ issue: issue.number, reason: "No suitable source files could be read." }); continue; }
-    const discussion = discussions[issues.findIndex((item) => item.number === issue.number)];
-    const proposal = await proposeFix(issue, contents, { discussion: discussion?.comments || [], timeline: discussion?.timeline || [], repositoryInstructions: instructions });
-    if (proposal.skip) { skipped.push({ issue: issue.number, reason: proposal.reason }); continue; }
-    const allowed = new Map(contents.map((file) => [file.path, file.content]));
-    for (const change of proposal.changes) {
-      if (!validPath(change.path) || !allowed.has(change.path)) throw new Error(`Issue #${issue.number} proposed an unapproved or unseen file: ${change.path}`);
-      if (typeof change.content !== "string" || change.content.length > 40000 || change.content.includes("\u0000") || change.content === allowed.get(change.path)) {
-        throw new Error(`Issue #${issue.number} proposed invalid or unchanged content for ${change.path}.`);
+  // Bounded parallelism reduces latency without flooding the free model provider.
+  // Every selected issue receives a result, even when its model call fails.
+  for (let start = 0; start < issues.length; start += 3) {
+    const batch = issues.slice(start, start + 3);
+    const batchResults = await Promise.allSettled(batch.map(async (issue) => {
+      const index = issues.findIndex((item) => item.number === issue.number);
+      const files = await readIssueFiles(fullName, tree.tree || [], issue);
+      if (!files.length) throw new Error("No suitable source files could be read from the repository.");
+      const discussion = discussions[index];
+      const proposal = await proposeFix(issue, files, { discussion: discussion?.comments || [], timeline: discussion?.timeline || [], repositoryInstructions: instructions });
+      return { issue, files, proposal };
+    }));
+    for (let i = 0; i < batchResults.length; i++) {
+      const outcome = batchResults[i];
+      const issue = batch[i];
+      if (outcome.status === "rejected") {
+        issueResults.push({ issue: issue.number, status: "needs_attention", plan: [], reason: outcome.reason instanceof Error ? outcome.reason.message : "Analysis failed." });
+        continue;
       }
-      const existing = combined.get(change.path);
-      if (existing && existing.content !== change.content) throw new Error(`The selected issues propose conflicting edits to ${change.path}. Use separate pull requests instead.`);
-      combined.set(change.path, { content: change.content, issueNumbers: [...(existing?.issueNumbers || []), issue.number] });
+      const proposal = outcome.value.proposal;
+      if (proposal.skip) {
+        issueResults.push({ issue: issue.number, status: "needs_attention", plan: proposal.plan || [], reason: proposal.reason });
+        continue;
+      }
+      const allowed = new Map(outcome.value.files.map((file) => [file.path, file.content]));
+      const staged = new Map<string, string>();
+      let conflict = "";
+      for (const change of proposal.changes) {
+        if (!validPath(change.path) || !allowed.has(change.path)) { conflict = "The proposal targeted an unapproved or unseen file: " + change.path; break; }
+        if (typeof change.content !== "string" || change.content.length > 40000 || change.content.includes("\u0000") || change.content === allowed.get(change.path)) { conflict = "The proposal contained invalid or unchanged content for " + change.path + "."; break; }
+        const existing = combined.get(change.path);
+        if (existing && existing.content !== change.content) { conflict = "Its proposed edit conflicts with issue #" + existing.issue + " in " + change.path + "."; break; }
+        staged.set(change.path, change.content);
+      }
+      if (conflict) { issueResults.push({ issue: issue.number, status: "needs_attention", plan: proposal.plan || [], reason: conflict }); continue; }
+      for (const [path, content] of staged) combined.set(path, { content, issue: issue.number });
+      issueResults.push({ issue: issue.number, status: "created", summary: proposal.summary, plan: proposal.plan || [] });
     }
-    summaries.push(`Issue #${issue.number}: ${proposal.summary}`);
   }
 
-  if (!combined.size) return { status: "skipped", reason: "No safe fixes were proposed for the selected issues.", skipped };
-  const branch = `autoissue/batch-${issueNumbers.join("-")}-${Date.now().toString(36)}`;
+  const completed = issueResults.filter((item) => item.status === "created");
+  const needsAttention = issueResults.filter((item) => item.status === "needs_attention");
+  if (!combined.size) return { status: "needs_attention", reason: "No selected issue produced a safe file change. Every selected issue is listed with its task breakdown and blocker.", issueResults, includedIssues: [] };
+
+  const branch = "autoissue/batch-" + issueNumbers.join("-") + "-" + Date.now().toString(36);
   const changes = [...combined.entries()].map(([path, value]) => ({ path, content: value.content }));
-  const closes = issues.filter((issue) => summaries.some((summary) => summary.startsWith(`Issue #${issue.number}:`))).map((issue) => `Closes #${issue.number}`).join("\n");
-  const body = `## Summary\n${summaries.map((summary) => `- ${summary}`).join("\n")}\n\n${closes}\n\n---\n**Created by AutoIssue AI after your explicit approval.**\n\n- Tests: not run (disabled by project policy)\n- Builds: not run (disabled by project policy)\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.`;
+  const closes = completed.map((item) => "Closes #" + item.issue).join("\n");
+  const report = issueResults.map((item) => item.status === "created"
+    ? "- [x] #" + item.issue + ": " + (item.summary || "Implemented") + "\n  - Tasks: " + (item.plan.join("; ") || "Implementation completed")
+    : "- [ ] #" + item.issue + ": NEEDS ATTENTION — " + (item.reason || "Blocked") + "\n  - Tasks: " + (item.plan.join("; ") || "Further investigation required")).join("\n");
+  const body = "## Selected issue coverage\n" + report + "\n\n## Implemented issues\n" + completed.map((item) => "- #" + item.issue + ": " + (item.summary || "Implemented")).join("\n") + "\n\n" + closes + "\n\n---\n**Created by AutoIssue AI after your explicit approval.**\n\n- Every selected issue is accounted for above; unchecked items are not claimed as fixed.\n- Tests: not run (disabled by project policy)\n- Builds: not run (disabled by project policy)\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.";
   const published = await publishIssueChanges({
-    fullName, repo, base, baseSha: ref.object.sha, baseTreeSha: commit.tree.sha,
-    branch, title: `Fix ${summaries.length} issue(s): ${issues.map((issue) => "#" + issue.number).join(", ")}`.slice(0, 250),
-    body, changes, issueNumbers: summaries.map((summary) => Number(summary.match(/^Issue #(\d+):/)?.[1])),
+    fullName, repo, base, baseSha: ref.object.sha, baseTreeSha: commit.tree.sha, branch,
+    title: "Fix " + completed.length + " of " + issues.length + " selected issue(s): " + issues.map((issue) => "#" + issue.number).join(", "),
+    body, changes, issueNumbers: completed.map((item) => item.issue),
   });
-  return { status: "created", ...published, includedIssues: summaries.map((summary) => Number(summary.match(/^Issue #(\d+):/)?.[1])), skipped };
+  return { status: "created", ...published, includedIssues: completed.map((item) => item.issue), needsAttention: needsAttention.map((item) => ({ issue: item.issue, reason: item.reason, plan: item.plan })), issueResults };
 }

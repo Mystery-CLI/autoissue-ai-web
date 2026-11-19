@@ -4,7 +4,7 @@ import { verifyIssueApproval } from "@/lib/approval";
 import { createCombinedIssuePullRequest, createIssuePullRequest } from "@/lib/fix";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export async function POST(request: NextRequest) {
   try {
@@ -17,9 +17,9 @@ export async function POST(request: NextRequest) {
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) || !mode) {
       return NextResponse.json({ error: "Choose a repository and a valid pull request option." }, { status: 400 });
     }
-    if (!Array.isArray(approvals) || approvals.length < 1 || approvals.length > 10
+    if (!Array.isArray(approvals) || approvals.length < 1 || approvals.length > 50
       || approvals.some((item) => !Number.isSafeInteger(item?.issueNumber) || item.issueNumber < 1 || typeof item?.token !== "string")) {
-      return NextResponse.json({ error: "Select between 1 and 10 approved issues at a time." }, { status: 400 });
+      return NextResponse.json({ error: "Select between 1 and 50 approved issues at a time." }, { status: 400 });
     }
     const unique = new Set(approvals.map((item) => item.issueNumber));
     if (unique.size !== approvals.length) return NextResponse.json({ error: "Duplicate issue selected." }, { status: 400 });
