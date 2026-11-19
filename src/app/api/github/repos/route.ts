@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { githubFetch } from "@/lib/github";
+import { githubFetchAll } from "@/lib/github";
 
 export const runtime = "nodejs";
 
@@ -15,8 +15,8 @@ type GitHubRepo = {
 
 export async function GET() {
   try {
-    const repositories = await githubFetch<GitHubRepo[]>(
-      "/user/repos?visibility=all&affiliation=owner,collaborator,organization&sort=updated&per_page=100"
+    const repositories = await githubFetchAll<GitHubRepo>(
+      "/user/repos?visibility=all&affiliation=owner,collaborator,organization&sort=updated"
     );
     return NextResponse.json({
       repositories: repositories
@@ -31,7 +31,7 @@ export async function GET() {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not load GitHub repositories.";
-    const status = message.includes("connect your GitHub") ? 401 : 502;
+    const status = message.includes("connect your GitHub") || message.includes("connection could not be loaded") ? 401 : 502;
     return NextResponse.json({ error: message }, { status });
   }
 }
