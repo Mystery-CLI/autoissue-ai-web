@@ -1,5 +1,6 @@
 import { githubFetch, githubFetchAll } from "@/lib/github";
 import { proposeFix } from "@/lib/agent";
+import { inspectIssueDiscussion, loadRepositoryInstructions, publishIssueChanges } from "@/lib/github-workflow";
 
 const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", "vendor", "coverage", "target", ".venv"]);
 const SECRET_FILE = /(^|\/)(\.env($|\.)|.*\.(pem|key|p12|pfx)|id_rsa|id_ed25519|secrets?\.json|credentials?\.json)/i;
@@ -13,20 +14,23 @@ function pickFiles(tree: any[], issue: any) {
     .sort((a, b) => b.score - a.score || a.path.split("/").length - b.path.split("/").length).slice(0, 18);
 }
 export async function createIssuePullRequest(fullName: string, issueNumber: number) {
-  const [repo, issue, pulls] = await Promise.all([
+  const [repo, issue, pulls, discussion] = await Promise.all([
     githubFetch<any>(`/repos/${fullName}`),
     githubFetch<any>(`/repos/${fullName}/issues/${issueNumber}`),
     githubFetchAll<any>(`/repos/${fullName}/pulls?state=all`),
+    inspectIssueDiscussion(fullName, issueNumber),
   ]);
   if (issue.pull_request) throw new Error("That number is a pull request, not an issue.");
   if (issue.state !== "open") throw new Error("This issue is no longer open.");
   const hasPr = pulls.some((p) => new RegExp(`(?:^|[^\\w])#${issueNumber}(?:\\b|$)`, "i").test(`${p.title}\n${p.body || ""}`));
-  if (hasPr) throw new Error("A pull request already references this issue. Skipping to avoid duplicates.");
+  if (hasPr || discussion.linkedPullRequest) throw new Error("An existing linked pull request was found. Skipping to avoid duplicates.");
+  if (issue.locked) throw new Error("This issue conversation is locked. AutoIssue will not modify it.");
   const base = repo.default_branch;
   const ref = await githubFetch<any>(`/repos/${fullName}/git/ref/heads/${encodeURIComponent(base).replaceAll("%2F", "/")}`);
   const commit = await githubFetch<any>(`/repos/${fullName}/git/commits/${ref.object.sha}`);
   const tree = await githubFetch<any>(`/repos/${fullName}/git/trees/${commit.tree.sha}?recursive=1`);
   if (tree.truncated) throw new Error("Repository tree is too large to safely scan in one pass. Narrow the repository or try a smaller project.");
+  const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
   const candidates = pickFiles(tree.tree || [], issue);
   const contents: { path: string; content: string }[] = [];
   for (const file of candidates) {
@@ -41,7 +45,7 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
     if (contents.length >= 12) break;
   }
   if (!contents.length) throw new Error("No suitable source files could be read. AutoIssue will not guess a fix.");
-  const proposal = await proposeFix(issue, contents);
+  const proposal = await proposeFix(issue, contents, { discussion: discussion.comments, timeline: discussion.timeline, repositoryInstructions: instructions });
   if (proposal.skip) return { status: "skipped", reason: proposal.reason };
   const allowed = new Map(contents.map((f) => [f.path, f.content]));
   const changes = proposal.changes;
@@ -50,26 +54,13 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
     if (typeof change.content !== "string" || change.content.length > 40000 || change.content.includes("\u0000")) throw new Error(`Invalid proposed file content: ${change.path}`);
     if (change.content === allowed.get(change.path)) throw new Error(`No actual change was proposed for ${change.path}.`);
   }
-  const branch = `autoissue/issue-${issueNumber}`;
-  try {
-    await githubFetch(`/repos/${fullName}/git/ref/heads/${branch}`);
-    throw new Error(`Branch ${branch} already exists. Review it before trying again.`);
-  } catch (e: any) {
-    const message = String(e?.message || e);
-    if (message.includes("already exists")) throw e;
-    if (!message.includes("Not Found")) throw e;
-  }
-  const blobs = await Promise.all(changes.map(async (c) => {
-    const blob = await githubFetch<any>(`/repos/${fullName}/git/blobs`, { method: "POST", body: JSON.stringify({ content: c.content, encoding: "utf-8" }) });
-    return { path: c.path, mode: "100644", type: "blob", sha: blob.sha };
-  }));
-  const newTree = await githubFetch<any>(`/repos/${fullName}/git/trees`, { method: "POST", body: JSON.stringify({ base_tree: commit.tree.sha, tree: blobs }) });
-  const newCommit = await githubFetch<any>(`/repos/${fullName}/git/commits`, { method: "POST", body: JSON.stringify({ message: `Fix #${issueNumber}: ${proposal.summary}`.slice(0, 120), tree: newTree.sha, parents: [ref.object.sha] }) });
-  await githubFetch(`/repos/${fullName}/git/refs`, { method: "POST", body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: newCommit.sha }) });
-  try {
-    const pr = await githubFetch<any>(`/repos/${fullName}/pulls`, { method: "POST", body: JSON.stringify({ title: `Fix #${issueNumber}: ${issue.title}`.slice(0, 250), head: branch, base, body: `## Summary\n${proposal.summary}\n\nCloses #${issueNumber}\n\n---\n**Created by AutoIssue AI after your batch approval.**\n\n- Tests: not run (disabled by project policy)\n- Builds: not run (disabled by project policy)\n- Please review the complete diff before merging. AutoIssue AI never merges pull requests.` }) });
-    return { status: "created", pullRequestUrl: pr.html_url, pullRequestNumber: pr.number, summary: proposal.summary, changedFiles: changes.map((c) => c.path) };
-  } catch (error) { throw new Error(`Branch ${branch} was pushed, but GitHub could not create the PR: ${error instanceof Error ? error.message : "unknown error"}. Open the branch and create the PR manually.`); }
+  const branch = `autoissue/issue-${issueNumber}-${Date.now().toString(36)}`;
+  const body = `## Summary\n${proposal.summary}\n\nCloses #${issueNumber}\n\n---\n**Created by AutoIssue AI after your explicit approval.**\n\n- Tests: not run (disabled by project policy)\n- Builds: not run (disabled by project policy)\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.`;
+  const published = await publishIssueChanges({
+    fullName, repo, base, baseSha: ref.object.sha, baseTreeSha: commit.tree.sha,
+    branch, title: `Fix #${issueNumber}: ${issue.title}`.slice(0, 250), body, changes,
+  });
+  return { status: "created", ...published, summary: proposal.summary, changedFiles: changes.map((change) => change.path) };
 }
 
 
