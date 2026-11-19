@@ -9,11 +9,9 @@ export type BatchJob = {
 };
 
 export async function startCombinedJob(githubId: number, repository: string, issueNumbers: number[]) {
-  const [repo, ref] = await Promise.all([
-    githubFetch<any>("/repos/" + repository),
-    githubFetch<any>("/repos/" + repository + "/git/ref/heads/" + encodeURIComponent((await githubFetch<any>("/repos/" + repository)).default_branch).replaceAll("%2F", "/")),
-  ]);
+  const repo = await githubFetch<any>("/repos/" + repository);
   const base = repo.default_branch;
+  const ref = await githubFetch<any>("/repos/" + repository + "/git/ref/heads/" + encodeURIComponent(base).replaceAll("%2F", "/"));
   const commit = await githubFetch<any>("/repos/" + repository + "/git/commits/" + ref.object.sha);
   const tree = await githubFetch<any>("/repos/" + repository + "/git/trees/" + commit.tree.sha);
   if (tree.truncated) throw new Error("Repository tree is too large to safely scan in one pass.");
