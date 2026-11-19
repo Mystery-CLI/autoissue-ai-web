@@ -1,4 +1,4 @@
-import { githubFetch } from "@/lib/github";
+import { githubFetch, githubFetchAll } from "@/lib/github";
 import { proposeFix } from "@/lib/agent";
 
 const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", "vendor", "coverage", "target", ".venv"]);
@@ -16,7 +16,7 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
   const [repo, issue, pulls] = await Promise.all([
     githubFetch<any>(`/repos/${fullName}`),
     githubFetch<any>(`/repos/${fullName}/issues/${issueNumber}`),
-    githubFetch<any[]>(`/repos/${fullName}/pulls?state=all&per_page=100`),
+    githubFetchAll<any>(`/repos/${fullName}/pulls?state=all`),
   ]);
   if (issue.pull_request) throw new Error("That number is a pull request, not an issue.");
   if (issue.state !== "open") throw new Error("This issue is no longer open.");
