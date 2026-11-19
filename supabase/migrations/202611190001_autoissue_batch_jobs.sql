@@ -20,3 +20,4 @@ create index if not exists autoissue_batch_jobs_user_created_idx
   on public.autoissue_batch_jobs (github_id, created_at desc);
 alter table public.autoissue_batch_jobs enable row level security;
 revoke all on public.autoissue_batch_jobs from anon, authenticated;
+alter table public.autoissue_batch_jobs add column if not exists workflow_run_id text;
