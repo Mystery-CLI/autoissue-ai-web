@@ -6,7 +6,42 @@ import { Bot, Github, GitPullRequest, ShieldCheck, Sparkles, AlertCircle, Extern
 type Issue = { number:number; title:string; body:string|null; url:string; labels:string[]; updatedAt:string; status?:"eligible"|"already_has_pr"|"needs_review" };
 type RepoScan = { repository:string; description:string|null; defaultBranch:string; totalOpenIssues:number; alreadyHasPr:number; assignedIssues:Issue[]; eligibleIssues:Issue[]; scanError?:string; scanWarnings?:{issueNumber:number;message:string}[] };
 type ScanResult = { account:string; assignedOpenIssueCount:number; repositoriesScanned:number; repositories:RepoScan[]; eligibleIssueCount:number };
-type Output = { repository:string; issue?:number; status:string; pullRequestUrl?:string; error?:string; reason?:string };
+type Output = { repository:string; issue?:number; status:string; pullRequestUrl?:string; error?:string; reason?:string; solvedIssues?:number };
+type IssueProgress = { repository:string; issue:number; stage:string; message:string };
+type ProgressEvent = { issue:number; stage:string; message:string };
+
+function stagePercent(stage:string) {
+  const values:Record<string,number> = { queued:8, validating:20, planning:34, analyzing:50, fixing:72, ready_for_pr:84, creating_pr:94, completed:100, needs_attention:100 };
+  return values[stage] ?? 12;
+}
+function stageLabel(stage:string) {
+  const labels:Record<string,string> = { queued:"Queued", validating:"Checking issue", planning:"Planning tasks", analyzing:"Analyzing code", fixing:"Implementing fix", ready_for_pr:"Fix prepared", creating_pr:"Creating pull request", completed:"Solved · PR created", needs_attention:"Needs attention" };
+  return labels[stage] || stage;
+}
+
+async function readProgressResponse(response:Response, onProgress:(event:ProgressEvent)=>void):Promise<any> {
+  if(!response.ok) return readApiResponse(response);
+  const reader=response.body?.getReader();
+  if(!reader) throw new Error("This browser could not read the live progress stream. Please retry.");
+  const decoder=new TextDecoder();
+  let buffer="";let result:any=null;
+  const consume=(line:string)=>{
+    if(!line.trim())return;
+    const event=JSON.parse(line);
+    if(event.type==="progress")onProgress(event.progress);
+    else if(event.type==="result")result=event.result;
+    else if(event.type==="error")throw new Error(event.error||"The issue-fixing process failed.");
+  };
+  while(true){
+    const {value,done}=await reader.read();
+    buffer+=decoder.decode(value||new Uint8Array(),{stream:!done});
+    const lines=buffer.split("\n");buffer=lines.pop()||"";
+    for(const line of lines)consume(line);
+    if(done)break;
+  }
+  if(buffer.trim())consume(buffer);
+  return result||{};
+}
 
 async function readApiResponse(response: Response): Promise<any> {
   const raw = await response.text();
@@ -29,6 +64,7 @@ export default function Home() {
   const [selected,setSelected] = useState<string[]>([]);
   const [mode,setMode] = useState<"separate"|"combined">("separate");
   const [outputs,setOutputs] = useState<Output[]>([]);
+  const [progress,setProgress] = useState<IssueProgress[]>([]);
   const [notice,setNotice] = useState("");
   const [error,setError] = useState("");
 
@@ -79,6 +115,16 @@ export default function Home() {
     else {setSelected(old=>[...old,...keys.filter(key=>!old.includes(key)) ].slice(0,250));}
   }
 
+  function updateIssueProgress(repository:string,event:ProgressEvent) {
+    setProgress(old=>{
+      const key=repository+"#"+event.issue;
+      const existing=old.findIndex(item=>item.repository+"#"+item.issue===key);
+      const next={repository,issue:event.issue,stage:event.stage,message:event.message};
+      if(existing<0)return [...old,next];
+      return old.map((item,index)=>index===existing?next:item);
+    });
+  }
+
   async function createPullRequests() {
     if(!scan || !selected.length)return;
     const grouped=[...selectedByRepo.entries()];
@@ -86,6 +132,7 @@ export default function Home() {
       setError("One combined PR supports up to 50 issues in each repository. Select fewer issues per repository.");return;
     }
     setWorking(true);setError("");setNotice("Getting approval tokens…");setOutputs([]);
+    setProgress(grouped.flatMap(([repository,numbers])=>numbers.map(issue=>({repository,issue,stage:"queued",message:"Waiting to be processed."}))));
     const results:Output[]=[];
     try {
       for(const [repository,numbers] of grouped) {
@@ -95,8 +142,8 @@ export default function Home() {
         if(mode==="combined") {
           setNotice("Creating one combined PR for "+repository+"…");
           const response=await fetch("/api/fix/batch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({repository,mode,approvals})});
-          const data=await readApiResponse(response);
-          if(data.result?.status==="created")results.push({repository,status:"created",pullRequestUrl:data.result.pullRequestUrl,reason:"Implemented issues "+(data.result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")});
+          const data=await readProgressResponse(response,(event)=>updateIssueProgress(repository,event));
+          if(data.result?.status==="created")results.push({repository,status:"created",pullRequestUrl:data.result.pullRequestUrl,solvedIssues:(data.result.includedIssues||[]).length,reason:"Implemented issues "+(data.result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")});
           for(const item of data.result?.issueResults||[]) if(item.status==="needs_attention") results.push({repository,issue:item.issue,status:"needs_attention",reason:(item.reason||"Needs attention")+(item.plan?.length?" · Plan: "+item.plan.join("; "):"")});
           if(data.result?.status!=="created" && !data.result?.issueResults?.length)results.push({repository,status:"needs_attention",reason:data.result?.reason||"No safe changes were produced."});
         } else {
@@ -104,14 +151,15 @@ export default function Home() {
           for(let start=0;start<approvals.length;start+=10) {
             const chunk=approvals.slice(start,start+10);
             const response=await fetch("/api/fix/batch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({repository,mode,approvals:chunk})});
-            const data=await readApiResponse(response);
+            const data=await readProgressResponse(response,(event)=>updateIssueProgress(repository,event));
             for(const item of data.results||[])results.push({repository,...item});
           }
         }
         setOutputs([...results]);
       }
       const created=results.filter(r=>r.status==="created").length;
-      setNotice("Finished. Created "+created+" pull request(s). Review each PR before merging.");
+      const solved=results.reduce((sum,r)=>sum+(r.status==="created"?(r.issue?1:(r.solvedIssues||0)):0),0);
+      setNotice("Finished. "+solved+" issue(s) solved; created "+created+" pull request(s). Review each PR before merging.");
       setSelected([]);
     } catch(e) {setError(e instanceof Error?e.message:"Could not create pull requests.");setNotice("");}
     finally {setOutputs(results);setWorking(false);}
@@ -131,6 +179,21 @@ export default function Home() {
         <button className="btn btn-primary" style={{marginTop:18}} disabled={scanning||working} onClick={scanAccount}>{scanning?<><span className="spinner"/> Scanning account…</>:<><ScanSearch size={16} style={{verticalAlign:"middle",marginRight:7}}/>Scan my GitHub account</>}</button>
       </section>
       {(notice||error)&&<div className={"notice "+(error?"error":"")} style={{marginTop:16}}>{error?<><AlertCircle size={15} style={{verticalAlign:"middle",marginRight:7}}/>{error}</>:<><Sparkles size={15} style={{verticalAlign:"middle",marginRight:7,color:"var(--accent)"}}/>{notice}</>}</div>}
+      {progress.length>0&&<section style={{marginTop:24}}>
+        <div className="sectionhead"><div><div className="eyebrow">Live execution</div><h2 style={{marginTop:6}}>Issue progress</h2></div><span className="pill">{progress.filter(item=>item.stage==="completed").length} of {progress.length} solved</span></div>
+        <div className="repo-card">{progress.map(item=>{
+          const terminal=item.stage==="completed"||item.stage==="needs_attention";
+          const percent=stagePercent(item.stage);
+          return <div className="issue" key={item.repository+"#"+item.issue} style={{display:"block"}}>
+            <div style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",flexWrap:"wrap"}}>
+              <div><div className="issue-title">{item.repository} · #{item.issue}</div><div className={"status "+(item.stage==="completed"?"good":item.stage==="needs_attention"?"warn":"")}>{stageLabel(item.stage)}</div></div>
+              <span className="repo-meta">{percent}%</span>
+            </div>
+            <div style={{height:7,background:"var(--border)",borderRadius:99,overflow:"hidden",marginTop:10}}><div style={{height:"100%",width:percent+"%",background:item.stage==="needs_attention"?"#d97706":"var(--accent)",borderRadius:99,transition:"width .25s ease"}}/></div>
+            <div className="repo-meta" style={{marginTop:8}}>{item.message}</div>
+          </div>;
+        })}</div>
+      </section>}
       {scan&&<section style={{marginTop:28}}>
         <div className="sectionhead"><div><div className="eyebrow">Issues assigned to you</div><h2 style={{marginTop:6}}>Scan results <span className="pill" style={{marginLeft:8}}>{scan.assignedOpenIssueCount} found · {scan.eligibleIssueCount} eligible</span></h2></div><button className="btn btn-secondary" onClick={()=>setSelected(scan.repositories.flatMap(repo=>repo.eligibleIssues.map(issue=>issueKey(repo.repository,issue.number))).slice(0,100))}>Select all visible issues</button></div>
         {scan.repositories.length===0?<div className="panel empty"><CheckCircle2 size={24} color="var(--accent)"/><div>No assigned open issues without PRs were found.</div></div>:
