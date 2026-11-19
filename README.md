@@ -5,7 +5,7 @@ A polished, Vercel-hosted web app for scanning repositories and creating AI-assi
 ## User experience
 
 1. Sign in with GitHub.
-2. Enter a repository as `owner/repository` (or paste its GitHub URL) and scan it.
+2. Choose a repository from the searchable GitHub repository picker, or enter `owner/repository` manually, then scan it.
 3. AutoIssue lists open issues that do not appear to have an associated pull request.
 4. Review the list and approve or decline the batch for that repository.
 5. If approved, AutoIssue works through that repository's issues one at a time, creates a branch and pull request for each successful fix, then moves on to the next repository only when you approve its batch.
