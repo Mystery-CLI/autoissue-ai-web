@@ -60,13 +60,13 @@ export default function Home() {
   }
 
   function toggleIssue(key:string) {
-    setSelected(old => old.includes(key) ? old.filter(x=>x!==key) : old.length>=10 ? old : [...old,key]);
+    setSelected(old => old.includes(key) ? old.filter(x=>x!==key) : old.length>=100 ? old : [...old,key]);
   }
   function toggleRepo(repo:RepoScan) {
     const keys=repo.eligibleIssues.map(issue=>issueKey(repo.repository,issue.number));
     const all=keys.every(key=>selected.includes(key));
     if(all){setSelected(old=>old.filter(key=>!keys.includes(key)));}
-    else {setSelected(old=>[...old,...keys.filter(key=>!old.includes(key))].slice(0,10));}
+    else {setSelected(old=>[...old,...keys.filter(key=>!old.includes(key)) ].slice(0,100));}
   }
 
   async function createPullRequests() {
@@ -125,7 +125,7 @@ export default function Home() {
       </section>
       {(notice||error)&&<div className={"notice "+(error?"error":"")} style={{marginTop:16}}>{error?<><AlertCircle size={15} style={{verticalAlign:"middle",marginRight:7}}/>{error}</>:<><Sparkles size={15} style={{verticalAlign:"middle",marginRight:7,color:"var(--accent)"}}/>{notice}</>}</div>}
       {scan&&<section style={{marginTop:28}}>
-        <div className="sectionhead"><div><div className="eyebrow">Issues assigned to you</div><h2 style={{marginTop:6}}>Scan results <span className="pill" style={{marginLeft:8}}>{scan.eligibleIssueCount} issues</span></h2></div><button className="btn btn-secondary" onClick={()=>setSelected(scan.repositories.flatMap(repo=>repo.eligibleIssues.map(issue=>issueKey(repo.repository,issue.number))).slice(0,10))}>Select first 10</button></div>
+        <div className="sectionhead"><div><div className="eyebrow">Issues assigned to you</div><h2 style={{marginTop:6}}>Scan results <span className="pill" style={{marginLeft:8}}>{scan.eligibleIssueCount} issues</span></h2></div><button className="btn btn-secondary" onClick={()=>setSelected(scan.repositories.flatMap(repo=>repo.eligibleIssues.map(issue=>issueKey(repo.repository,issue.number))).slice(0,100))}>Select all visible issues</button></div>
         {scan.repositories.length===0?<div className="panel empty"><CheckCircle2 size={24} color="var(--accent)"/><div>No assigned open issues without PRs were found.</div></div>:
         <div className="repo-list">{scan.repositories.map(repo=><article className="repo-card" key={repo.repository}>
           <div className="repo-head"><div><div className="repo-name"><Github size={15} style={{verticalAlign:"middle",marginRight:8,color:"var(--muted)"}}/>{repo.repository}</div><div className="repo-meta">{repo.eligibleIssues.length} eligible assigned issue(s) · {repo.defaultBranch}</div></div><button className="btn btn-secondary" onClick={()=>toggleRepo(repo)}>Select repository</button></div>
