@@ -3,9 +3,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { Bot, Github, GitPullRequest, ShieldCheck, Sparkles, AlertCircle, ExternalLink, LogOut, ScanSearch, CheckCircle2 } from "lucide-react";
 
-type Issue = { number:number; title:string; body:string|null; url:string; labels:string[]; updatedAt:string };
-type RepoScan = { repository:string; description:string|null; defaultBranch:string; totalOpenIssues:number; alreadyHasPr:number; eligibleIssues:Issue[]; scanError?:string; scanWarnings?:{issueNumber:number;message:string}[] };
-type ScanResult = { account:string; repositoriesScanned:number; repositories:RepoScan[]; eligibleIssueCount:number };
+type Issue = { number:number; title:string; body:string|null; url:string; labels:string[]; updatedAt:string; status?:"eligible"|"already_has_pr"|"needs_review" };
+type RepoScan = { repository:string; description:string|null; defaultBranch:string; totalOpenIssues:number; alreadyHasPr:number; assignedIssues:Issue[]; eligibleIssues:Issue[]; scanError?:string; scanWarnings?:{issueNumber:number;message:string}[] };
+type ScanResult = { account:string; assignedOpenIssueCount:number; repositoriesScanned:number; repositories:RepoScan[]; eligibleIssueCount:number };
 type Output = { repository:string; issue?:number; status:string; pullRequestUrl?:string; error?:string; reason?:string };
 
 export default function Home() {
@@ -54,7 +54,7 @@ export default function Home() {
       const data = await response.json();
       if(!response.ok) throw new Error(data.error || "Account scan failed.");
       setScan(data);
-      setNotice("Scanned "+data.repositoriesScanned+" repositories. Found "+data.eligibleIssueCount+" assigned issue(s) without an existing PR reference.");
+      setNotice("Scanned "+data.repositoriesScanned+" repositories. Found "+data.assignedOpenIssueCount+" assigned open issue(s), including "+data.eligibleIssueCount+" eligible for fixing.");
     } catch(e) {setError(e instanceof Error?e.message:"Could not scan your GitHub account.");setNotice("");}
     finally {setScanning(false);}
   }
@@ -125,13 +125,13 @@ export default function Home() {
       </section>
       {(notice||error)&&<div className={"notice "+(error?"error":"")} style={{marginTop:16}}>{error?<><AlertCircle size={15} style={{verticalAlign:"middle",marginRight:7}}/>{error}</>:<><Sparkles size={15} style={{verticalAlign:"middle",marginRight:7,color:"var(--accent)"}}/>{notice}</>}</div>}
       {scan&&<section style={{marginTop:28}}>
-        <div className="sectionhead"><div><div className="eyebrow">Issues assigned to you</div><h2 style={{marginTop:6}}>Scan results <span className="pill" style={{marginLeft:8}}>{scan.eligibleIssueCount} issues</span></h2></div><button className="btn btn-secondary" onClick={()=>setSelected(scan.repositories.flatMap(repo=>repo.eligibleIssues.map(issue=>issueKey(repo.repository,issue.number))).slice(0,100))}>Select all visible issues</button></div>
+        <div className="sectionhead"><div><div className="eyebrow">Issues assigned to you</div><h2 style={{marginTop:6}}>Scan results <span className="pill" style={{marginLeft:8}}>{scan.assignedOpenIssueCount} found · {scan.eligibleIssueCount} eligible</span></h2></div><button className="btn btn-secondary" onClick={()=>setSelected(scan.repositories.flatMap(repo=>repo.eligibleIssues.map(issue=>issueKey(repo.repository,issue.number))).slice(0,100))}>Select all visible issues</button></div>
         {scan.repositories.length===0?<div className="panel empty"><CheckCircle2 size={24} color="var(--accent)"/><div>No assigned open issues without PRs were found.</div></div>:
         <div className="repo-list">{scan.repositories.map(repo=><article className="repo-card" key={repo.repository}>
-          <div className="repo-head"><div><div className="repo-name"><Github size={15} style={{verticalAlign:"middle",marginRight:8,color:"var(--muted)"}}/>{repo.repository}</div><div className="repo-meta">{repo.eligibleIssues.length} eligible assigned issue(s) · {repo.defaultBranch}</div></div><button className="btn btn-secondary" onClick={()=>toggleRepo(repo)}>Select repository</button></div>
-          {repo.scanError?<div className="notice error" style={{margin:14}}>{repo.scanError}</div>:<>{repo.scanWarnings?.map(warning=><div className="notice error" key={warning.issueNumber} style={{margin:14}}>Issue #{warning.issueNumber} needs a scan check: {warning.message}</div>)}{repo.eligibleIssues.map(issue=><label className="issue" key={issue.number} style={{cursor:"pointer"}}>
-            <input type="checkbox" checked={selected.includes(issueKey(repo.repository,issue.number))} onChange={()=>toggleIssue(issueKey(repo.repository,issue.number))} disabled={!selected.includes(issueKey(repo.repository,issue.number))&&selected.length>=100}/>
-            <span className="issue-num">#{issue.number}</span><span style={{flex:1,minWidth:0}}><a className="issue-title" href={issue.url} target="_blank" rel="noreferrer" onClick={e=>e.stopPropagation()} style={{color:"inherit",textDecoration:"none"}}>{issue.title} <ExternalLink size={12} style={{verticalAlign:"middle",color:"var(--muted)"}}/></a><span className="issue-labels">{issue.labels.slice(0,4).map(label=><span className="label" key={label}>{label}</span>)}</span></span>
+          <div className="repo-head"><div><div className="repo-name"><Github size={15} style={{verticalAlign:"middle",marginRight:8,color:"var(--muted)"}}/>{repo.repository}</div><div className="repo-meta">{repo.totalOpenIssues} assigned · {repo.alreadyHasPr} already have PR · {repo.eligibleIssues.length} eligible · {repo.defaultBranch}</div></div><button className="btn btn-secondary" onClick={()=>toggleRepo(repo)}>Select repository</button></div>
+          {repo.scanError?<div className="notice error" style={{margin:14}}>{repo.scanError}</div>:<>{repo.scanWarnings?.map(warning=><div className="notice error" key={warning.issueNumber} style={{margin:14}}>Issue #{warning.issueNumber} needs a scan check: {warning.message}</div>)}{repo.assignedIssues.map(issue=><label className="issue" key={issue.number} style={{cursor:issue.status==="eligible"?"pointer":"default"}}>
+            <input type="checkbox" checked={selected.includes(issueKey(repo.repository,issue.number))} onChange={()=>toggleIssue(issueKey(repo.repository,issue.number))} disabled={issue.status!=="eligible"||(!selected.includes(issueKey(repo.repository,issue.number))&&selected.length>=100)}/>
+            <span className="issue-num">#{issue.number}</span><span style={{flex:1,minWidth:0}}><a className="issue-title" href={issue.url} target="_blank" rel="noreferrer" onClick={e=>e.stopPropagation()} style={{color:"inherit",textDecoration:"none"}}>{issue.title} <ExternalLink size={12} style={{verticalAlign:"middle",color:"var(--muted)"}}/></a><span className="issue-labels">{issue.labels.slice(0,4).map(label=><span className="label" key={label}>{label}</span>)}<span className="label">{issue.status==="eligible"?"Eligible for fixing":issue.status==="needs_review"?"Needs PR check":"Already has PR"}</span></span></span>
           </label>)}
         </>}</article>)}</div>}
         {selectedCount>0&&<div className="panel" style={{marginTop:18}}>

@@ -84,6 +84,21 @@ export async function scanRepository(fullName: string, assignedTo: string) {
   const eligible = textUnlinked.filter(
     (issue) => !timelineLinked.has(issue.number) && !scanWarnings.some((warning) => warning.issueNumber === issue.number),
   );
+  const eligibleNumbers = new Set(eligible.map((issue) => issue.number));
+  const warningNumbers = new Set(scanWarnings.map((warning) => warning.issueNumber));
+  const assignedIssueDetails = assignedIssues.map((issue) => ({
+    number: issue.number,
+    title: issue.title,
+    body: issue.body,
+    url: issue.html_url,
+    labels: issue.labels.map((label) => label.name),
+    updatedAt: issue.updated_at,
+    status: eligibleNumbers.has(issue.number)
+      ? "eligible" as const
+      : warningNumbers.has(issue.number)
+        ? "needs_review" as const
+        : "already_has_pr" as const,
+  }));
 
   return {
     repository: fullName,
@@ -92,13 +107,7 @@ export async function scanRepository(fullName: string, assignedTo: string) {
     totalOpenIssues: assignedIssues.length,
     alreadyHasPr: assignedIssues.length - eligible.length - scanWarnings.length,
     scanWarnings,
-    eligibleIssues: eligible.map((issue) => ({
-      number: issue.number,
-      title: issue.title,
-      body: issue.body,
-      url: issue.html_url,
-      labels: issue.labels.map((label) => label.name),
-      updatedAt: issue.updated_at,
-    })),
+    assignedIssues: assignedIssueDetails,
+    eligibleIssues: assignedIssueDetails.filter((issue) => issue.status === "eligible"),
   };
 }

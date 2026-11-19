@@ -64,6 +64,7 @@ export async function GET() {
     const repositoriesWithIssues = results.filter(
       (repo) =>
         repo.eligibleIssues.length > 0 ||
+        ("assignedIssues" in repo && repo.assignedIssues.length > 0) ||
         ("scanWarnings" in repo && repo.scanWarnings.length > 0) ||
         "scanError" in repo,
     );
