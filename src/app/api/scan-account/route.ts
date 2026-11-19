@@ -42,7 +42,7 @@ export async function GET() {
       results.push(...scanned);
     }
 
-    const repositoriesWithIssues = results.filter((repo) => repo.eligibleIssues.length > 0 || "scanError" in repo);
+    const repositoriesWithIssues = results.filter((repo) => repo.eligibleIssues.length > 0 || Boolean(repo.scanWarnings?.length) || "scanError" in repo);
     return NextResponse.json({
       account: user.login,
       repositoriesScanned: accessible.length,
