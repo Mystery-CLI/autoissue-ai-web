@@ -159,7 +159,7 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
     return { status: "needs_attention", reason: "No selected issue produced a safe file change. Every selected issue is listed with its task breakdown and blocker.", issueResults, includedIssues: [] };
   }
 
-  const branch = "autoissue/batch-" + jobId.replaceAll("-", "").slice(0, 16);
+  const branch = "autoissue/batch-" + issueNumbers.join("-") + "-" + Date.now().toString(36);
   const changes = [...combined.entries()].map(([path, value]) => ({ path, content: value.content }));
   const closes = completed.map((item) => "Closes #" + item.issue).join("\n");
   const report = issueResults.map((item) => item.status === "created"
@@ -224,13 +224,13 @@ export async function publishPreparedCombinedBatch(args: {
     if (previous && previous.content !== change.content) throw new Error("Conflicting saved changes for " + change.path + " from issues #" + previous.issue + " and #" + change.issue + ".");
     combined.set(change.path, { content: change.content, issue: change.issue });
   }
-  const branch = "autoissue/batch-" + issueNumbers.join("-") + "-" + Date.now().toString(36);
+  const branch = "autoissue/batch-" + jobId.replaceAll("-", "").slice(0, 16);
   const finalChanges = [...combined.entries()].map(([path, value]) => ({ path, content: value.content }));
-  const closes = completed.map((item) => "Closes #" + item.issue).join("\\n");
+  const closes = completed.map((item) => "Closes #" + item.issue).join("\n");
   const report = issueResults.map((item) => item.status === "created"
-    ? "- [x] #" + item.issue + ": " + (item.summary || "Implemented") + "\\n  - Tasks: " + (item.plan.join("; ") || "Implementation completed")
-    : "- [ ] #" + item.issue + ": NEEDS ATTENTION — " + (item.reason || "Blocked") + "\\n  - Tasks: " + (item.plan.join("; ") || "Further investigation required")).join("\\n");
-  const body = "## Selected issue coverage\\n" + report + "\\n\\n## Implemented issues\\n" + completed.map((item) => "- #" + item.issue + ": " + (item.summary || "Implemented")).join("\\n") + "\\n\\n" + closes + "\\n\\n---\\n**Created by AutoIssue AI after your explicit approval.**\\n\\n- Every selected issue is accounted for above; unchecked items are not claimed as fixed.\\n- Tests: not run (disabled by project policy)\\n- Builds: not run (disabled by project policy)\\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.";
+    ? "- [x] #" + item.issue + ": " + (item.summary || "Implemented") + "\n  - Tasks: " + (item.plan.join("; ") || "Implementation completed")
+    : "- [ ] #" + item.issue + ": NEEDS ATTENTION — " + (item.reason || "Blocked") + "\n  - Tasks: " + (item.plan.join("; ") || "Further investigation required")).join("\n");
+  const body = "## Selected issue coverage\n" + report + "\n\n## Implemented issues\n" + completed.map((item) => "- #" + item.issue + ": " + (item.summary || "Implemented")).join("\n") + "\n\n" + closes + "\n\n---\n**Created by AutoIssue AI after your explicit approval.**\n\n- Every selected issue is accounted for above; unchecked items are not claimed as fixed.\n- Tests: not run (disabled by project policy)\n- Builds: not run (disabled by project policy)\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.";
   const existingPulls = await githubFetch<any[]>("/repos/" + fullName + "/pulls?state=all&per_page=100");
   const existing = existingPulls.find((pr) => pr.head?.ref === branch && pr.base?.ref === base);
   if (existing) return { status: "created", pullRequestUrl: existing.html_url, pullRequestNumber: existing.number, branch,
