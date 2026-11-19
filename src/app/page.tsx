@@ -83,45 +83,21 @@ export default function Home() {
 
   async function resumeCombinedJob(jobId:string, repository:string) {
     localStorage.setItem("autoissue_active_combined_job",JSON.stringify({jobId,repository}));
-    let statusResponse=await fetch("/api/fix/batch?jobId="+encodeURIComponent(jobId),{cache:"no-store"});
-    let statusData=await readApiResponse(statusResponse);
-    let job=statusData.job;
+    let job:any=null;
     const syncProgress=(items:any[])=>{
       for(const item of items||[]) updateIssueProgress(repository,{issue:item.issue,stage:item.stage,message:item.message});
     };
-    syncProgress(job.progress);
-    while(job.current_index<job.issue_numbers.length) {
-      let data:any=null;
-      let lastError:unknown=null;
-      for(let attempt=0;attempt<3&&!data;attempt++) {
-        try {
-          const response=await fetch("/api/fix/batch/step",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId})});
-          data=await readApiResponse(response);
-        } catch(e) {
-          lastError=e;
-          if(attempt<2) await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));
-        }
-      }
-      if(!data) throw lastError instanceof Error?lastError:new Error("Could not continue the saved batch.");
-      const nextJob=data.job;
-      if(nextJob.current_index===job.current_index) await new Promise(resolve=>setTimeout(resolve,1500));
-      job=nextJob;
+    while(true) {
+      const response=await fetch("/api/fix/batch?jobId="+encodeURIComponent(jobId),{cache:"no-store"});
+      const data=await readApiResponse(response);
+      job=data.job;
       syncProgress(job.progress);
-      setNotice("Processed "+job.current_index+" of "+job.issue_numbers.length+" issues for "+repository+". Preparing one combined PR…");
+      if(job.status==="completed") break;
+      if(job.status==="failed") throw new Error(job.error||"The combined batch workflow failed.");
+      setNotice("Processed "+job.current_index+" of "+job.issue_numbers.length+" issues for "+repository+". The combined PR will be created when all issues finish…");
+      await new Promise(resolve=>setTimeout(resolve,2000));
     }
-    let finalData:any=null;
-    let finalError:unknown=null;
-    for(let attempt=0;attempt<3&&!finalData;attempt++) {
-      try {
-        const finalResponse=await fetch("/api/fix/batch/finalize",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId})});
-        finalData=await readApiResponse(finalResponse);
-      } catch(e) {
-        finalError=e;
-        if(attempt<2) await new Promise(resolve=>setTimeout(resolve,1500*(attempt+1)));
-      }
-    }
-    if(!finalData) throw finalError instanceof Error?finalError:new Error("Could not publish the combined pull request.");
-    const result=finalData.result||{};
+    const result=job.result||{};
     if(result.status==="created") {
       setOutputs(old=>[...old,{repository,status:"created",pullRequestUrl:result.pullRequestUrl,solvedIssues:(result.includedIssues||[]).length,reason:"Implemented issues "+(result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")}]);
     }
