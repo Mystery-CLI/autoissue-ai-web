@@ -1,5 +1,5 @@
 import { githubFetch, githubFetchAll } from "@/lib/github";
-import { proposeFix } from "@/lib/agent";
+import { planIssues, proposeFix } from "@/lib/agent";
 import { inspectIssueDiscussion, loadRepositoryInstructions, publishIssueChanges } from "@/lib/github-workflow";
 
 const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", "vendor", "coverage", "target", ".venv"]);
@@ -105,32 +105,35 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
   const commit = await githubFetch<any>("/repos/" + fullName + "/git/commits/" + ref.object.sha);
   const tree = await githubFetch<any>("/repos/" + fullName + "/git/trees/" + commit.tree.sha + "?recursive=1");
   if (tree.truncated) throw new Error("Repository tree is too large to safely scan in one pass.");
+  const issuePlans = await planIssues(issues);
+  const plansByIssue = new Map(issuePlans.map((plan) => [plan.issueNumber, plan]));
+  const orderedIssues = issuePlans.map((plan) => issues.find((issue) => issue.number === plan.issueNumber)).filter(Boolean) as any[];
   const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
   const issueResults: CombinedIssueResult[] = [];
   const combined = new Map<string, { content: string; issue: number }>();
 
   // Bounded parallelism reduces latency without flooding the free model provider.
   // Every selected issue receives a result, even when its model call fails.
-  for (let start = 0; start < issues.length; start += 3) {
-    const batch = issues.slice(start, start + 3);
+  for (let start = 0; start < orderedIssues.length; start += 3) {
+    const batch = orderedIssues.slice(start, start + 3);
     const batchResults = await Promise.allSettled(batch.map(async (issue) => {
       const index = issues.findIndex((item) => item.number === issue.number);
       const files = await readIssueFiles(fullName, tree.tree || [], issue);
       if (!files.length) throw new Error("No suitable source files could be read from the repository.");
       const discussion = discussions[index];
-      const proposal = await proposeFix(issue, files, { discussion: discussion?.comments || [], timeline: discussion?.timeline || [], repositoryInstructions: instructions });
+      const proposal = await proposeFix(issue, files, { discussion: discussion?.comments || [], timeline: discussion?.timeline || [], repositoryInstructions: instructions, plan: plansByIssue.get(issue.number) });
       return { issue, files, proposal };
     }));
     for (let i = 0; i < batchResults.length; i++) {
       const outcome = batchResults[i];
       const issue = batch[i];
       if (outcome.status === "rejected") {
-        issueResults.push({ issue: issue.number, status: "needs_attention", plan: [], reason: outcome.reason instanceof Error ? outcome.reason.message : "Analysis failed." });
+        issueResults.push({ issue: issue.number, status: "needs_attention", plan: plansByIssue.get(issue.number)?.tasks || [], reason: outcome.reason instanceof Error ? outcome.reason.message : "Implementation failed after planning." });
         continue;
       }
       const proposal = outcome.value.proposal;
       if (proposal.skip) {
-        issueResults.push({ issue: issue.number, status: "needs_attention", plan: proposal.plan || [], reason: proposal.reason });
+        issueResults.push({ issue: issue.number, status: "needs_attention", plan: proposal.plan?.length ? proposal.plan : (plansByIssue.get(issue.number)?.tasks || []), reason: proposal.reason });
         continue;
       }
       const allowed = new Map(outcome.value.files.map((file) => [file.path, file.content]));
@@ -143,9 +146,9 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
         if (existing && existing.content !== change.content) { conflict = "Its proposed edit conflicts with issue #" + existing.issue + " in " + change.path + "."; break; }
         staged.set(change.path, change.content);
       }
-      if (conflict) { issueResults.push({ issue: issue.number, status: "needs_attention", plan: proposal.plan || [], reason: conflict }); continue; }
+      if (conflict) { issueResults.push({ issue: issue.number, status: "needs_attention", plan: proposal.plan?.length ? proposal.plan : (plansByIssue.get(issue.number)?.tasks || []), reason: conflict }); continue; }
       for (const [path, content] of staged) combined.set(path, { content, issue: issue.number });
-      issueResults.push({ issue: issue.number, status: "created", summary: proposal.summary, plan: proposal.plan || [] });
+      issueResults.push({ issue: issue.number, status: "created", summary: proposal.summary, plan: proposal.plan?.length ? proposal.plan : (plansByIssue.get(issue.number)?.tasks || []) });
     }
   }
 
