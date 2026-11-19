@@ -46,7 +46,7 @@ export async function loadRepositoryInstructions(fullName: string, tree: any[]) 
       const blob = await githubFetch<any>(`/repos/${fullName}/git/blobs/${entry.sha}`);
       if (blob.encoding !== "base64") continue;
       const content = Buffer.from(String(blob.content).replace(/\n/g, ""), "base64").toString("utf8");
-      if (!content.includes("\u0000") && content.length <= 16000) result.push({ path, content });
+      if (!content.includes("\u0000") && content.length <= 8000 && totalCharacters + content.length <= 24000) { result.push({ path, content }); totalCharacters += content.length; }
     } catch { /* An unreadable instruction file makes the agent more conservative, not less. */ }
     if (result.length >= 6 || totalCharacters >= 24000) break;
   }
