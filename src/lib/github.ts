@@ -17,6 +17,17 @@ export async function githubFetch<T = any>(path: string, init: RequestInit = {})
   if (!response.ok) throw new Error(body.message || `GitHub API returned ${response.status}`);
   return body as T;
 }
+export async function githubFetchAll<T = any>(path: string, maxPages = 100): Promise<T[]> {
+  const all: T[] = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const separator = path.includes("?") ? "&" : "?";
+    const batch = await githubFetch<T[]>(`${path}${separator}per_page=100&page=${page}`);
+    all.push(...batch);
+    if (batch.length < 100) return all;
+  }
+  throw new Error(`GitHub returned the maximum of ${maxPages * 100} records. Narrow the request and try again.`);
+}
+
 export async function githubTokenForCurrentUser(): Promise<string> {
   const session = await getSession();
   if (!session) throw new Error("Please connect your GitHub account first.");
