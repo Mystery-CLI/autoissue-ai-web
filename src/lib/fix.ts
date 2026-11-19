@@ -176,3 +176,64 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
   for (const item of needsAttention) progress(item.issue, "needs_attention", item.reason || "Needs human attention.");
   return { status: "created", ...published, includedIssues: completed.map((item) => item.issue), needsAttention: needsAttention.map((item) => ({ issue: item.issue, reason: item.reason, plan: item.plan })), issueResults };
 }
+
+
+export async function prepareCombinedIssue(fullName: string, issueNumber: number, baseTreeSha: string) {
+  const [repo, issue, discussion, tree] = await Promise.all([
+    githubFetch<any>("/repos/" + fullName),
+    githubFetch<any>("/repos/" + fullName + "/issues/" + issueNumber),
+    inspectIssueDiscussion(fullName, issueNumber),
+    githubFetch<any>("/repos/" + fullName + "/git/trees/" + baseTreeSha + "?recursive=1"),
+  ]);
+  if (tree.truncated) throw new Error("Repository tree is too large to safely scan in one pass.");
+  if (issue.pull_request || issue.state !== "open" || issue.locked) throw new Error("Issue #" + issueNumber + " is no longer an eligible open issue.");
+  if (discussion.linkedPullRequest) throw new Error("Issue #" + issueNumber + " already has a linked pull request.");
+  const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
+  const files = await readIssueFiles(fullName, tree.tree || [], issue);
+  if (!files.length) throw new Error("No suitable source files could be read from the repository.");
+  const proposal = await proposeFix(issue, files, { discussion: discussion.comments || [], timeline: discussion.timeline || [], repositoryInstructions: instructions });
+  if (proposal.skip) return { issueResult: { issue: issueNumber, status: "needs_attention" as const, plan: proposal.plan || [], reason: proposal.reason || "The issue needs human review." }, changes: [] as {path:string;content:string;issue:number}[] };
+  const allowed = new Map(files.map((file) => [file.path, file.content]));
+  const staged = new Map<string, string>();
+  for (const change of proposal.changes || []) {
+    if (!validPath(change.path) || !allowed.has(change.path)) throw new Error("The proposal targeted an unapproved or unseen file: " + change.path);
+    if (typeof change.content !== "string" || change.content.length > 40000 || change.content.includes("\\u0000") || change.content === allowed.get(change.path)) {
+      throw new Error("The proposal contained invalid or unchanged content for " + change.path + ".");
+    }
+    staged.set(change.path, change.content);
+  }
+  if (!staged.size) throw new Error("The model did not produce a file change.");
+  return {
+    issueResult: { issue: issueNumber, status: "created" as const, summary: proposal.summary, plan: proposal.plan || [] },
+    changes: [...staged.entries()].map(([path, content]) => ({ path, content, issue: issueNumber })),
+  };
+}
+
+export async function publishPreparedCombinedBatch(args: {
+  fullName: string; issueNumbers: number[]; base: string; baseSha: string; baseTreeSha: string;
+  issueResults: CombinedIssueResult[]; changes: {path:string;content:string;issue:number}[];
+}) {
+  const { fullName, issueNumbers, base, baseSha, baseTreeSha, issueResults, changes } = args;
+  const completed = issueResults.filter((item) => item.status === "created");
+  const needsAttention = issueResults.filter((item) => item.status === "needs_attention");
+  if (!changes.length) return { status: "needs_attention", reason: "No selected issue produced a safe file change.", issueResults, includedIssues: [] };
+  const repo = await githubFetch<any>("/repos/" + fullName);
+  const combined = new Map<string, {content:string;issue:number}>();
+  for (const change of changes) {
+    const previous = combined.get(change.path);
+    if (previous && previous.content !== change.content) throw new Error("Conflicting saved changes for " + change.path + " from issues #" + previous.issue + " and #" + change.issue + ".");
+    combined.set(change.path, { content: change.content, issue: change.issue });
+  }
+  const branch = "autoissue/batch-" + issueNumbers.join("-") + "-" + Date.now().toString(36);
+  const finalChanges = [...combined.entries()].map(([path, value]) => ({ path, content: value.content }));
+  const closes = completed.map((item) => "Closes #" + item.issue).join("\\n");
+  const report = issueResults.map((item) => item.status === "created"
+    ? "- [x] #" + item.issue + ": " + (item.summary || "Implemented") + "\\n  - Tasks: " + (item.plan.join("; ") || "Implementation completed")
+    : "- [ ] #" + item.issue + ": NEEDS ATTENTION — " + (item.reason || "Blocked") + "\\n  - Tasks: " + (item.plan.join("; ") || "Further investigation required")).join("\\n");
+  const body = "## Selected issue coverage\\n" + report + "\\n\\n## Implemented issues\\n" + completed.map((item) => "- #" + item.issue + ": " + (item.summary || "Implemented")).join("\\n") + "\\n\\n" + closes + "\\n\\n---\\n**Created by AutoIssue AI after your explicit approval.**\\n\\n- Every selected issue is accounted for above; unchecked items are not claimed as fixed.\\n- Tests: not run (disabled by project policy)\\n- Builds: not run (disabled by project policy)\\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.";
+  const published = await publishIssueChanges({ fullName, repo, base, baseSha, baseTreeSha, branch,
+    title: "Fix " + completed.length + " of " + issueNumbers.length + " selected issue(s): " + issueNumbers.map((n) => "#" + n).join(", "),
+    body, changes: finalChanges, issueNumbers: completed.map((item) => item.issue) });
+  return { status: "created", ...published, includedIssues: completed.map((item) => item.issue),
+    needsAttention: needsAttention.map((item) => ({ issue: item.issue, reason: item.reason, plan: item.plan })), issueResults };
+}
