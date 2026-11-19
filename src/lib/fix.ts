@@ -179,8 +179,7 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
 
 
 export async function prepareCombinedIssue(fullName: string, issueNumber: number, baseTreeSha: string) {
-  const [repo, issue, discussion, tree] = await Promise.all([
-    githubFetch<any>("/repos/" + fullName),
+  const [issue, discussion, tree] = await Promise.all([
     githubFetch<any>("/repos/" + fullName + "/issues/" + issueNumber),
     inspectIssueDiscussion(fullName, issueNumber),
     githubFetch<any>("/repos/" + fullName + "/git/trees/" + baseTreeSha + "?recursive=1"),
@@ -197,7 +196,7 @@ export async function prepareCombinedIssue(fullName: string, issueNumber: number
   const staged = new Map<string, string>();
   for (const change of proposal.changes || []) {
     if (!validPath(change.path) || !allowed.has(change.path)) throw new Error("The proposal targeted an unapproved or unseen file: " + change.path);
-    if (typeof change.content !== "string" || change.content.length > 40000 || change.content.includes("\\u0000") || change.content === allowed.get(change.path)) {
+    if (typeof change.content !== "string" || change.content.length > 40000 || change.content.includes("\u0000") || change.content === allowed.get(change.path)) {
       throw new Error("The proposal contained invalid or unchanged content for " + change.path + ".");
     }
     staged.set(change.path, change.content);
