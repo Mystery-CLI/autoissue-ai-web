@@ -2,22 +2,26 @@ import { db } from "@/lib/db";
 import { withGitHubUser } from "@/lib/github";
 import { finalizeCombinedJob, processNextCombinedIssue, type BatchJob } from "@/lib/combined-batch-jobs";
 
-async function loadBatchJobStep(jobId: string): Promise<BatchJob> {
-  "use step";
+async function getBatchJob(jobId: string): Promise<BatchJob> {
   const { data, error } = await db.from("autoissue_batch_jobs").select("*").eq("id", jobId).single();
   if (error || !data) throw new Error("Combined batch job was not found.");
   return data as BatchJob;
 }
 
+async function loadBatchJobStep(jobId: string): Promise<BatchJob> {
+  "use step";
+  return getBatchJob(jobId);
+}
+
 async function processBatchIssueStep(jobId: string): Promise<BatchJob> {
   "use step";
-  const job = await loadBatchJobStep(jobId);
+  const job = await getBatchJob(jobId);
   return withGitHubUser(job.github_id, () => processNextCombinedIssue(job));
 }
 
 async function publishCombinedBatchStep(jobId: string) {
   "use step";
-  const job = await loadBatchJobStep(jobId);
+  const job = await getBatchJob(jobId);
   return withGitHubUser(job.github_id, () => finalizeCombinedJob(job));
 }
 
