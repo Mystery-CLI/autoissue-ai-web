@@ -171,6 +171,12 @@ export async function publishIssueChanges(args: {
     await githubFetch(`/repos/${target.fullName}/git/refs/heads/${encodeURIComponent(branch).replaceAll("%2F", "/")}`, { method: "DELETE" }).catch(() => null);
     throw new Error("The source default branch changed just before pull-request creation. AutoIssue removed its branch and stopped; rescan and approve again.");
   }
+  try {
+    await assertIssuesStillEligible(fullName, issueNumbers);
+  } catch (error) {
+    await githubFetch(`/repos/${target.fullName}/git/refs/heads/${encodeURIComponent(branch).replaceAll("%2F", "/")}`, { method: "DELETE" }).catch(() => null);
+    throw error;
+  }
 
   try {
     const head = target.isFork ? `${target.owner}:${branch}` : branch;
