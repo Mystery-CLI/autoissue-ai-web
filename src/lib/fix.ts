@@ -34,7 +34,7 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
   const candidates = pickFiles(tree.tree || [], issue);
   const contents: { path: string; content: string }[] = [];
   for (const file of candidates) {
-    if (file.size > 18000) continue;
+    if (file.size > 12000) continue;
     try {
       const blob = await githubFetch<any>(`/repos/${fullName}/git/blobs/${file.sha}`);
       if (blob.encoding !== "base64") continue;
@@ -42,7 +42,7 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
       if (text.includes("\u0000") || text.length > 18000) continue;
       contents.push({ path: file.path, content: text });
     } catch { /* skip unreadable candidate */ }
-    if (contents.length >= 12) break;
+    if (contents.length >= 8 || contents.reduce((sum, file) => sum + file.content.length, 0) >= 60000) break;
   }
   if (!contents.length) throw new Error("No suitable source files could be read. AutoIssue will not guess a fix.");
   const proposal = await proposeFix(issue, contents, { discussion: discussion.comments, timeline: discussion.timeline, repositoryInstructions: instructions });
