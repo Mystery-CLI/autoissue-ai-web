@@ -85,9 +85,12 @@ export async function finalizeCombinedJob(job: BatchJob) {
     baseSha: job.base_sha, baseTreeSha: job.base_tree_sha, jobId: job.id,
     issueResults: job.issue_results, changes: job.changes,
   });
+  const includedIssues: number[] = Array.isArray(result.includedIssues)
+    ? result.includedIssues.filter((issue: unknown): issue is number => typeof issue === "number")
+    : [];
   const progress = preparingProgress.map((item: any) => ({
     ...item,
-    stage: item.stage === "creating_pr" && result.status === "created" && result.includedIssues?.includes(item.issue) ? "completed" : item.stage,
+    stage: item.stage === "creating_pr" && result.status === "created" && includedIssues.includes(item.issue) ? "completed" : item.stage,
     message: item.stage === "creating_pr" ? (result.status === "created" ? "Included in the combined pull request." : "No combined pull request was created.") : item.message,
   }));
   const { error } = await db.from("autoissue_batch_jobs").update({
