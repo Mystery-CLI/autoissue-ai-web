@@ -1,10 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { verifyIssueApproval } from "@/lib/approval";
-import { createCombinedIssuePullRequest, createIssuePullRequest } from "@/lib/fix";
+import { createIssuePullRequest } from "@/lib/fix";
+import { db } from "@/lib/db";
+import { startCombinedJob } from "@/lib/combined-batch-jobs";
 
 export const runtime = "nodejs";
-export const maxDuration = 300;
+export const maxDuration = 60;
+
+export async function GET(request: NextRequest) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: "Connect GitHub first." }, { status: 401 });
+  const jobId = new URL(request.url).searchParams.get("jobId");
+  if (!jobId || !/^[0-9a-f-]{36}$/i.test(jobId)) return NextResponse.json({ error: "A valid batch job ID is required." }, { status: 400 });
+  const { data, error } = await db.from("autoissue_batch_jobs").select("*").eq("id", jobId).eq("github_id", session.githubId).single();
+  if (error || !data) return NextResponse.json({ error: "Batch job not found." }, { status: 404 });
+  return NextResponse.json({ job: data });
+}
 
 type ProgressEvent = { issue: number; stage: string; message: string };
 const encoder = new TextEncoder();
@@ -31,6 +43,11 @@ export async function POST(request: NextRequest) {
       if (!valid) return NextResponse.json({ error: `Approval for issue #${item.issueNumber} is invalid or expired. Please approve again.` }, { status: 403 });
     }
 
+    if (mode === "combined") {
+      const job = await startCombinedJob(session.githubId, repository, approvals.map((item: any) => item.issueNumber));
+      return NextResponse.json({ jobId: job.id, status: job.status, progress: job.progress });
+    }
+
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         const terminal = new Set<number>();
@@ -43,8 +60,7 @@ export async function POST(request: NextRequest) {
         };
         try {
           if (mode === "combined") {
-            const result = await createCombinedIssuePullRequest(repository, approvals.map((item) => item.issueNumber), onProgress);
-            emit({ type: "result", result: { mode, result } });
+            throw new Error("Combined jobs must be started through the durable job endpoint.");
           } else {
             const results = [];
             for (let start = 0; start < approvals.length; start += 3) {
