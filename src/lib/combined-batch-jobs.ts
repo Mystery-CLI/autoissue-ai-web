@@ -75,15 +75,20 @@ export async function processNextCombinedIssue(job: BatchJob) {
 export async function finalizeCombinedJob(job: BatchJob) {
   if (job.status === "completed" && job.result) return job.result;
   if (job.current_index < job.issue_numbers.length) throw new Error("The selected issues are not all processed yet.");
+  const preparingProgress = (job.progress || []).map((item: any) => item.stage === "ready_for_pr"
+    ? { ...item, stage: "creating_pr", message: "Saving the combined changes and creating one pull request." }
+    : item);
+  await db.from("autoissue_batch_jobs").update({ progress: preparingProgress, updated_at: new Date().toISOString() })
+    .eq("id", job.id).eq("github_id", job.github_id);
   const result = await publishPreparedCombinedBatch({
     fullName: job.repository, issueNumbers: job.issue_numbers, base: job.base_branch,
     baseSha: job.base_sha, baseTreeSha: job.base_tree_sha, jobId: job.id,
     issueResults: job.issue_results, changes: job.changes,
   });
-  const progress = (job.progress || []).map((item: any) => ({
+  const progress = preparingProgress.map((item: any) => ({
     ...item,
-    stage: item.stage === "ready_for_pr" && result.status === "created" && result.includedIssues?.includes(item.issue) ? "completed" : item.stage,
-    message: item.stage === "ready_for_pr" ? (result.status === "created" ? "Included in the combined pull request." : "No combined pull request was created.") : item.message,
+    stage: item.stage === "creating_pr" && result.status === "created" && result.includedIssues?.includes(item.issue) ? "completed" : item.stage,
+    message: item.stage === "creating_pr" ? (result.status === "created" ? "Included in the combined pull request." : "No combined pull request was created.") : item.message,
   }));
   const { error } = await db.from("autoissue_batch_jobs").update({
     status: "completed", result, progress, updated_at: new Date().toISOString(),
