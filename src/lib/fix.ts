@@ -100,12 +100,22 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
 type CombinedIssueResult = { issue: number; status: "created" | "needs_attention"; summary?: string; plan: string[]; reason?: string };
 
 async function readIssueFiles(fullName: string, tree: any[], issue: any) {
-  const candidates = pickFiles(tree, issue).filter((file) => file.size <= 12000).slice(0, 40);
+  const issueText = `${issue.title || ""}\n${issue.body || ""}`;
+  const namedPaths = [...issueText.matchAll(/(?:^|\n)\s*(?:file|path)\s*:\s*[`"']?([^\n`"']+)[`"']?/gi)]
+    .map((match) => match[1].trim().replace(/\\/g, "/"));
+  const namedPathSet = new Set(namedPaths);
+  const rankedCandidates = pickFiles(tree, issue).map((file) => ({
+    ...file,
+    score: file.score + (namedPathSet.has(file.path) ? 1000 : 0),
+  })).sort((left, right) => right.score - left.score);
+  // Explicitly named source files are authoritative candidates. Allow larger
+  // components; the aggregate context budget still bounds model input.
+  const candidates = rankedCandidates.filter((file) => file.size <= 24000).slice(0, 40);
   const blobs = await Promise.allSettled(candidates.map(async (file) => {
     const blob = await githubFetch<any>("/repos/" + fullName + "/git/blobs/" + file.sha);
     if (blob.encoding !== "base64") return null;
     const content = Buffer.from(blob.content.replace(/\n/g, ""), "base64").toString("utf8");
-    if (content.includes("\u0000") || content.length > 12000) return null;
+    if (content.includes("\u0000") || content.length > 24000) return null;
     const { words } = issueSearchTerms(issue);
     const lower = content.toLowerCase();
     const contentScore = words.reduce((sum, word) => sum + (lower.includes(word) ? (word.length >= 6 ? 2 : 1) : 0), 0);
