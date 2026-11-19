@@ -30,7 +30,7 @@ export async function inspectIssueDiscussion(fullName: string, issueNumber: numb
 
 export async function loadRepositoryInstructions(fullName: string, tree: any[]) {
   const paths = new Set(["AGENTS.md", "CONTRIBUTING.md", "README.md", ".github/CONTRIBUTING.md", ".github/AGENTS.md"]);
-  const entries = new Map(tree.filter((item) => item.type === "blob").map((item) => [item.path, item]));
+  const entries = new Map<string, any>(tree.filter((item) => item.type === "blob").map((item) => [item.path, item] as [string, any]));
   // Include directory-specific agent instructions for directories likely to contain source files.
   for (const item of tree) {
     if (item.type !== "blob" || !/\.(py|js|jsx|ts|tsx|go|rs|java|cs|php|rb|swift|kt)$/i.test(item.path)) continue;
@@ -176,6 +176,11 @@ export async function publishIssueChanges(args: {
   } catch (error) {
     await githubFetch(`/repos/${target.fullName}/git/refs/heads/${encodeURIComponent(branch).replaceAll("%2F", "/")}`, { method: "DELETE" }).catch(() => null);
     throw error;
+  }
+
+  if (await currentBranchSha(fullName, base) !== baseSha) {
+    await githubFetch(`/repos/${target.fullName}/git/refs/heads/${encodeURIComponent(branch).replaceAll("%2F", "/")}`, { method: "DELETE" }).catch(() => null);
+    throw new Error("The source default branch advanced during final eligibility checks. AutoIssue removed its branch and stopped; rescan and approve again.");
   }
 
   try {
