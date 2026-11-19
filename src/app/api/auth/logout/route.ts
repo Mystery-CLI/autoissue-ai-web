@@ -1,7 +1,14 @@
 import { NextResponse } from "next/server";
-import { clearSession } from "@/lib/session";
+import { SESSION_COOKIE } from "@/lib/session";
 
 export async function POST() {
-  await clearSession();
-  return NextResponse.json({ ok: true });
+  const response = NextResponse.json({ ok: true });
+  response.cookies.set(SESSION_COOKIE, "", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 0,
+  });
+  return response;
 }
