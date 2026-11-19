@@ -120,7 +120,7 @@ export default function Home() {
     <>
       <section className="panel">
         <div className="sectionhead"><div><div className="eyebrow">Connected GitHub account</div><h2 style={{marginTop:6}}>{user.login}</h2></div><button className="btn btn-secondary" onClick={logout}><LogOut size={15} style={{verticalAlign:"middle",marginRight:7}}/>Disconnect</button></div>
-        <div className="notice"><ShieldCheck size={15} style={{verticalAlign:"middle",marginRight:7,color:"var(--accent)"}/>You approve the selected issues before work starts. AutoIssue never merges PRs and never runs tests or builds.</div>
+        <div className="notice"><ShieldCheck size={15} style={{verticalAlign:"middle",marginRight:7,color:"var(--accent)"}} /><span>You approve the selected issues before work starts. AutoIssue never merges PRs and never runs tests or builds.</span></div>
         <button className="btn btn-primary" style={{marginTop:18}} disabled={scanning||working} onClick={scanAccount}>{scanning?<><span className="spinner"/> Scanning account…</>:<><ScanSearch size={16} style={{verticalAlign:"middle",marginRight:7}}/>Scan my GitHub account</>}</button>
       </section>
       {(notice||error)&&<div className={"notice "+(error?"error":"")} style={{marginTop:16}}>{error?<><AlertCircle size={15} style={{verticalAlign:"middle",marginRight:7}}/>{error}</>:<><Sparkles size={15} style={{verticalAlign:"middle",marginRight:7,color:"var(--accent)"}}/>{notice}</>}</div>}
