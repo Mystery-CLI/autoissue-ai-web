@@ -4,6 +4,8 @@ import { verifyIssueApproval } from "@/lib/approval";
 import { createIssuePullRequest } from "@/lib/fix";
 import { db } from "@/lib/db";
 import { startCombinedJob } from "@/lib/combined-batch-jobs";
+import { start } from "workflow/api";
+import { combinedBatchWorkflow } from "@/workflows/combined-batch";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -45,7 +47,15 @@ export async function POST(request: NextRequest) {
 
     if (mode === "combined") {
       const job = await startCombinedJob(session.githubId, repository, approvals.map((item: any) => item.issueNumber));
-      return NextResponse.json({ jobId: job.id, status: job.status, progress: job.progress });
+      try {
+        const run = await start(combinedBatchWorkflow, [job.id]);
+        const { error: saveError } = await db.from("autoissue_batch_jobs").update({ workflow_run_id: run.runId }).eq("id", job.id).eq("github_id", session.githubId);
+        if (saveError) throw new Error("Workflow started but its run ID could not be saved: " + saveError.message);
+        return NextResponse.json({ jobId: job.id, runId: run.runId, status: job.status, progress: job.progress });
+      } catch (error) {
+        await db.from("autoissue_batch_jobs").update({ status: "failed", error: error instanceof Error ? error.message : "Could not start the durable workflow." }).eq("id", job.id).eq("github_id", session.githubId);
+        throw error;
+      }
     }
 
     const stream = new ReadableStream<Uint8Array>({
