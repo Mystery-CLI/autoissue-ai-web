@@ -52,6 +52,28 @@ export async function loadRepositoryInstructions(fullName: string, tree: any[]) 
   return result;
 }
 
+export async function assertIssuesStillEligible(fullName: string, issueNumbers: number[]) {
+  const [user, pulls] = await Promise.all([
+    githubFetch<any>("/user"),
+    githubFetchAll<any>(`/repos/${fullName}/pulls?state=all`),
+  ]);
+  for (const number of issueNumbers) {
+    const [issue, timeline] = await Promise.all([
+      githubFetch<any>(`/repos/${fullName}/issues/${number}`),
+      githubFetchAll<any>(`/repos/${fullName}/issues/${number}/timeline`),
+    ]);
+    if (issue.pull_request || issue.state !== "open" || issue.locked) {
+      throw new Error(`Issue #${number} is no longer an eligible open issue. Nothing was published.`);
+    }
+    if (!issue.assignees?.some((assignee: any) => assignee.login?.toLowerCase() === user.login?.toLowerCase())) {
+      throw new Error(`Issue #${number} is no longer assigned to the connected GitHub user. Nothing was published.`);
+    }
+    const textLinked = pulls.some((pr) => new RegExp(`(?:^|[^\\\\w])#${number}(?:\\\\b|$)`, "i").test(`${pr.title}\\n${pr.body || ""}`));
+    const timelineLinked = timeline.some((event) => event.event === "cross-referenced" && Boolean(event.source?.issue?.pull_request));
+    if (textLinked || timelineLinked) throw new Error(`Issue #${number} now has an associated pull request. Nothing was published.`);
+  }
+}
+
 async function currentBranchSha(fullName: string, branch: string) {
   const encoded = encodeURIComponent(branch).replaceAll("%2F", "/");
   const ref = await githubFetch<any>(`/repos/${fullName}/git/ref/heads/${encoded}`);
@@ -107,9 +129,10 @@ async function selectWritableRepository(fullName: string, repo: any, base: strin
 
 export async function publishIssueChanges(args: {
   fullName: string; repo: any; base: string; baseSha: string; baseTreeSha: string;
-  branch: string; title: string; body: string; changes: Change[];
+  branch: string; title: string; body: string; changes: Change[]; issueNumbers: number[];
 }) {
-  const { fullName, repo, base, baseSha, baseTreeSha, branch, title, body, changes } = args;
+  const { fullName, repo, base, baseSha, baseTreeSha, branch, title, body, changes, issueNumbers } = args;
+  await assertIssuesStillEligible(fullName, issueNumbers);
   const target = await selectWritableRepository(fullName, repo, base, baseSha);
   if (await currentBranchSha(fullName, base) !== baseSha) {
     throw new Error("The source default branch changed while AutoIssue was preparing the fix. Nothing was published; rescan and approve again.");
