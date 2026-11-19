@@ -107,7 +107,7 @@ Set `GITHUB_CALLBACK_URL=http://localhost:3000/api/auth/github/callback` and reg
 
 - GitHub REST pagination is used for repository issues, pull requests, issue comments, and timeline events. Very large accounts can still hit GitHub API rate limits; repositories that cannot be checked safely are reported as scan errors or their issues are excluded.
 - Linked PR detection checks PR title/body references and GitHub cross-reference timeline events. GitHub permissions and organization policies can still prevent forking or opening a PR; AutoIssue stops and reports the reason.
-- The model sees a bounded, relevance-ranked sample of up to 12 text files, not the entire repository. It skips if context is inadequate; it can still make mistakes. Review every PR.
+- The model sees a bounded, relevance-ranked sample of up to 8 text files, not the entire repository. It skips if context is inadequate; it can still make mistakes. Review every PR.
 - The UI processes one issue per request and uses a 60-second function budget. If a model call or GitHub operation exceeds that limit, the issue may fail and should be retried after checking the repository's branches/PRs.
 - The connected account must be able to read the repository. It needs push permission to create a branch in the original repository, or permission to create/use a fork. Branch rulesets, organization fork policies, and repository policies may still block work; AutoIssue stops instead of bypassing them.
 - OAuth `repo` scope is broad. Only connect accounts whose repository access you intend to grant to AutoIssue. Users can revoke the OAuth App under GitHub Settings → Applications.
