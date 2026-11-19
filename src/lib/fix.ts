@@ -83,7 +83,7 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
   const base = repo.default_branch;
   for (const issue of issues) {
     if (issue.pull_request || issue.state !== "open") throw new Error(`Issue #${issue.number} is no longer an open issue.`);
-    if (pulls.some((pr) => new RegExp(`(?:^|[^\\w])#${issue.number}(?:\\b|$)`, "i").test(`${pr.title}\\n${pr.body || ""}`))) {
+    if (pulls.some((pr) => new RegExp(`(?:^|[^\\w])#${issue.number}(?:\\b|$)`, "i").test(`${pr.title}\n${pr.body || ""}`))) {
       throw new Error(`Issue #${issue.number} already has a pull request reference. Refresh the scan first.`);
     }
   }
@@ -139,7 +139,7 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
     const pr = await githubFetch<any>(`/repos/${fullName}/pulls`, { method: "POST", body: JSON.stringify({
       title: `Fix ${summaries.length} issue(s): ${issues.map((issue) => "#" + issue.number).join(", ")}`.slice(0, 250),
       head: branch, base,
-      body: `## Summary\\n${summaries.map((s) => `- ${s}`).join("\n")}\\n\\n${closes}\\n\\n---\\n**Created by AutoIssue AI after your batch approval.**\\n\\n- Tests: not run (disabled by project policy)\\n- Builds: not run (disabled by project policy)\\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.`,
+      body: `## Summary\n${summaries.map((s) => `- ${s}`).join("\n")}\n\n${closes}\n\n---\n**Created by AutoIssue AI after your batch approval.**\n\n- Tests: not run (disabled by project policy)\n- Builds: not run (disabled by project policy)\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.`,
     }) });
     return { status: "created", pullRequestUrl: pr.html_url, pullRequestNumber: pr.number, branch, includedIssues: summaries.map((summary) => Number(summary.match(/^Issue #(\d+):/)?.[1])), skipped };
   } catch (error) {
