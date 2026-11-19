@@ -12,12 +12,12 @@ export async function inspectIssueDiscussion(fullName: string, issueNumber: numb
   );
   return {
     linkedPullRequest,
-    comments: comments.slice(-30).map((comment) => ({
+    comments: comments.slice(-12).map((comment) => ({
       author: comment.user?.login || "unknown",
       createdAt: comment.created_at,
-      body: String(comment.body || "").slice(0, 5000),
+      body: String(comment.body || "").slice(0, 1500),
     })),
-    timeline: timeline.slice(-30).map((event) => ({
+    timeline: timeline.slice(-20).map((event) => ({
       event: event.event,
       commitId: event.commit_id || null,
       label: event.label?.name || null,
@@ -38,16 +38,17 @@ export async function loadRepositoryInstructions(fullName: string, tree: any[]) 
     for (let i = 1; i < parts.length; i++) paths.add([...parts.slice(0, i), "AGENTS.md"].join("/"));
   }
   const result: { path: string; content: string }[] = [];
+  let totalCharacters = 0;
   for (const path of paths) {
     const entry = entries.get(path);
-    if (!entry || entry.size > 16000) continue;
+    if (!entry || entry.size > 8000 || totalCharacters >= 24000) continue;
     try {
       const blob = await githubFetch<any>(`/repos/${fullName}/git/blobs/${entry.sha}`);
       if (blob.encoding !== "base64") continue;
       const content = Buffer.from(String(blob.content).replace(/\n/g, ""), "base64").toString("utf8");
       if (!content.includes("\u0000") && content.length <= 16000) result.push({ path, content });
     } catch { /* An unreadable instruction file makes the agent more conservative, not less. */ }
-    if (result.length >= 10) break;
+    if (result.length >= 6 || totalCharacters >= 24000) break;
   }
   return result;
 }
