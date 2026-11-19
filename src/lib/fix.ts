@@ -58,7 +58,7 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
   const body = `## Summary\n${proposal.summary}\n\nCloses #${issueNumber}\n\n---\n**Created by AutoIssue AI after your explicit approval.**\n\n- Tests: not run (disabled by project policy)\n- Builds: not run (disabled by project policy)\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.`;
   const published = await publishIssueChanges({
     fullName, repo, base, baseSha: ref.object.sha, baseTreeSha: commit.tree.sha,
-    branch, title: `Fix #${issueNumber}: ${issue.title}`.slice(0, 250), body, changes,
+    branch, title: `Fix #${issueNumber}: ${issue.title}`.slice(0, 250), body, changes, issueNumbers: [issueNumber],
   });
   return { status: "created", ...published, summary: proposal.summary, changedFiles: changes.map((change) => change.path) };
 }
@@ -129,7 +129,7 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
   const published = await publishIssueChanges({
     fullName, repo, base, baseSha: ref.object.sha, baseTreeSha: commit.tree.sha,
     branch, title: `Fix ${summaries.length} issue(s): ${issues.map((issue) => "#" + issue.number).join(", ")}`.slice(0, 250),
-    body, changes,
+    body, changes, issueNumbers: summaries.map((summary) => Number(summary.match(/^Issue #(\d+):/)?.[1])),
   });
   return { status: "created", ...published, includedIssues: summaries.map((summary) => Number(summary.match(/^Issue #(\d+):/)?.[1])), skipped };
 }
