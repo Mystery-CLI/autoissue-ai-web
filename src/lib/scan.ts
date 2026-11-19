@@ -15,18 +15,18 @@ type Pull = { number: number; title: string; body: string | null; html_url: stri
 type ScanWarning = { issueNumber: number; message: string };
 
 const refsIssue = (text: string, n: number) =>
-  new RegExp(\`(?:^|[^\\w])#\${n}(?:\\b|$)\`, "i").test(text);
+  new RegExp("(?:^|[^\\w])#" + n + "(?:\\b|$)", "i").test(text);
 
 export async function scanRepository(fullName: string, assignedTo: string) {
   const login = assignedTo.trim();
   if (!login) throw new Error("Could not identify the connected GitHub account.");
 
   const [repo, issues, pulls] = await Promise.all([
-    githubFetch<any>(\`/repos/\${fullName}\`),
+    githubFetch<any>("/repos/" + fullName),
     githubFetchAll<Issue>(
-      \`/repos/\${fullName}/issues?state=open&assignee=\${encodeURIComponent(login)}&sort=updated&direction=desc\`,
+      "/repos/" + fullName + "/issues?state=open&assignee=" + encodeURIComponent(login) + "&sort=updated&direction=desc",
     ),
-    githubFetchAll<Pull>(\`/repos/\${fullName}/pulls?state=all&sort=updated&direction=desc\`),
+    githubFetchAll<Pull>("/repos/" + fullName + "/pulls?state=all&sort=updated&direction=desc"),
   ]);
 
   const assignedIssues = issues.filter(
@@ -35,7 +35,7 @@ export async function scanRepository(fullName: string, assignedTo: string) {
       issue.assignees?.some((assignee) => assignee.login.toLowerCase() === login.toLowerCase()),
   );
   const textUnlinked = assignedIssues.filter(
-    (issue) => !pulls.some((pr) => refsIssue(\`\${pr.title}\\n\${pr.body || ""}\`, issue.number)),
+    (issue) => !pulls.some((pr) => refsIssue(pr.title + "\n" + (pr.body || ""), issue.number)),
   );
 
   const timelineLinked = new Set<number>();
@@ -49,7 +49,9 @@ export async function scanRepository(fullName: string, assignedTo: string) {
     const checks = await Promise.all(
       batch.map(async (issue) => {
         try {
-          const events = await githubFetchAll<any>(\`/repos/\${fullName}/issues/\${issue.number}/timeline\`);
+          const events = await githubFetchAll<any>(
+            "/repos/" + fullName + "/issues/" + issue.number + "/timeline",
+          );
           return {
             number: issue.number,
             linked: events.some(
@@ -68,7 +70,12 @@ export async function scanRepository(fullName: string, assignedTo: string) {
       if (check.warning) {
         scanWarnings.push({
           issueNumber: check.number,
-          message: \`Could not verify linked pull requests for issue #\${check.number}: \${check.warning}. This issue was not offered for fixing.\`,
+          message:
+            "Could not verify linked pull requests for issue #" +
+            check.number +
+            ": " +
+            check.warning +
+            ". This issue was not offered for fixing.",
         });
       }
     }
