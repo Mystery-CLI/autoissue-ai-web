@@ -103,8 +103,8 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
       try {
         const blob = await githubFetch<any>(`/repos/${fullName}/git/blobs/${file.sha}`);
         if (blob.encoding !== "base64") continue;
-        const text = Buffer.from(blob.content.replace(/\\n/g, ""), "base64").toString("utf8");
-        if (text.includes("\\u0000") || text.length > 18000) continue;
+        const text = Buffer.from(blob.content.replace(/\n/g, ""), "base64").toString("utf8");
+        if (text.includes("\u0000") || text.length > 18000) continue;
         contents.push({ path: file.path, content: text });
       } catch { /* skip unreadable candidate */ }
       if (contents.length >= 12) break;
@@ -115,7 +115,7 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
     const allowed = new Map(contents.map((file) => [file.path, file.content]));
     for (const change of proposal.changes) {
       if (!validPath(change.path) || !allowed.has(change.path)) throw new Error(`Issue #${issue.number} proposed an unapproved or unseen file: ${change.path}`);
-      if (typeof change.content !== "string" || change.content.length > 40000 || change.content.includes("\\u0000") || change.content === allowed.get(change.path)) {
+      if (typeof change.content !== "string" || change.content.length > 40000 || change.content.includes("\u0000") || change.content === allowed.get(change.path)) {
         throw new Error(`Issue #${issue.number} proposed invalid or unchanged content for ${change.path}.`);
       }
       const existing = combined.get(change.path);
@@ -134,14 +134,14 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
   const newTree = await githubFetch<any>(`/repos/${fullName}/git/trees`, { method: "POST", body: JSON.stringify({ base_tree: commit.tree.sha, tree: blobs }) });
   const newCommit = await githubFetch<any>(`/repos/${fullName}/git/commits`, { method: "POST", body: JSON.stringify({ message: `Fix issues ${issueNumbers.map((n) => "#" + n).join(", ")}`, tree: newTree.sha, parents: [ref.object.sha] }) });
   await githubFetch(`/repos/${fullName}/git/refs`, { method: "POST", body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: newCommit.sha }) });
-  const closes = issues.filter((issue) => summaries.some((summary) => summary.startsWith(`Issue #${issue.number}:`))).map((issue) => `Closes #${issue.number}`).join("\\n");
+  const closes = issues.filter((issue) => summaries.some((summary) => summary.startsWith(`Issue #${issue.number}:`))).map((issue) => `Closes #${issue.number}`).join("\n");
   try {
     const pr = await githubFetch<any>(`/repos/${fullName}/pulls`, { method: "POST", body: JSON.stringify({
       title: `Fix ${summaries.length} issue(s): ${issues.map((issue) => "#" + issue.number).join(", ")}`.slice(0, 250),
       head: branch, base,
-      body: `## Summary\\n${summaries.map((s) => `- ${s}`).join("\\n")}\\n\\n${closes}\\n\\n---\\n**Created by AutoIssue AI after your batch approval.**\\n\\n- Tests: not run (disabled by project policy)\\n- Builds: not run (disabled by project policy)\\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.`,
+      body: `## Summary\\n${summaries.map((s) => `- ${s}`).join("\n")}\\n\\n${closes}\\n\\n---\\n**Created by AutoIssue AI after your batch approval.**\\n\\n- Tests: not run (disabled by project policy)\\n- Builds: not run (disabled by project policy)\\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.`,
     }) });
-    return { status: "created", pullRequestUrl: pr.html_url, pullRequestNumber: pr.number, branch, includedIssues: summaries.map((summary) => Number(summary.match(/^Issue #(\\d+):/)?.[1])), skipped };
+    return { status: "created", pullRequestUrl: pr.html_url, pullRequestNumber: pr.number, branch, includedIssues: summaries.map((summary) => Number(summary.match(/^Issue #(\d+):/)?.[1])), skipped };
   } catch (error) {
     throw new Error(`Branch ${branch} was pushed, but GitHub could not create the combined PR: ${error instanceof Error ? error.message : "unknown error"}.`);
   }
