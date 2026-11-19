@@ -31,11 +31,12 @@ export async function planIssues(issues: any[]): Promise<IssuePlan[]> {
     const tasks = Array.isArray(item.tasks) ? item.tasks.map(String).slice(0, 8) : [];
     supplied.set(issueNumber, { issueNumber, complexity, tasks: tasks.length ? tasks : ["Inspect the issue requirements and identify the smallest safe implementation steps."] });
   }
+  const rank: Record<IssuePlan["complexity"], number> = { complex: 0, moderate: 1, easy: 2 };
   return issues.map((issue) => supplied.get(issue.number) || ({
     issueNumber: issue.number,
     complexity: "moderate" as const,
     tasks: ["Inspect the issue requirements.", "Locate the relevant implementation.", "Implement the smallest safe fix and describe any remaining blocker."],
-  })).sort((a, b) => ({ complex: 0, moderate: 1, easy: 2 }[a.complexity] - ({ complex: 0, moderate: 1, easy: 2 }[b.complexity]) || a.issueNumber - b.issueNumber);
+  })).sort((a, b) => rank[a.complexity] - rank[b.complexity] || a.issueNumber - b.issueNumber);
 }
 
 export async function proposeFix(issue: any, files: { path: string; content: string }[], context: { discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[]; plan?: IssuePlan } = {}) {
