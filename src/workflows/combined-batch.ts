@@ -13,10 +13,10 @@ async function loadBatchJobStep(jobId: string): Promise<BatchJob> {
   return getBatchJob(jobId);
 }
 
-async function processBatchIssueStep(jobId: string): Promise<BatchJob> {
+async function processBatchIssueStep(jobId: string): Promise<void> {
   "use step";
   const job = await getBatchJob(jobId);
-  return withGitHubUser(job.github_id, () => processNextCombinedIssue(job));
+  await withGitHubUser(job.github_id, () => processNextCombinedIssue(job));
 }
 
 async function publishCombinedBatchStep(jobId: string) {
@@ -37,9 +37,9 @@ async function markBatchFailedStep(jobId: string, message: string) {
 export async function combinedBatchWorkflow(jobId: string) {
   "use workflow";
   try {
-    let job = await loadBatchJobStep(jobId);
-    while (job.current_index < job.issue_numbers.length) {
-      job = await processBatchIssueStep(jobId);
+    const job = await loadBatchJobStep(jobId);
+    for (let index = job.current_index; index < job.issue_numbers.length; index++) {
+      await processBatchIssueStep(jobId);
     }
     return await publishCombinedBatchStep(jobId);
   } catch (error) {
