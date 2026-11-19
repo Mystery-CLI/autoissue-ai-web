@@ -68,7 +68,7 @@ export async function assertIssuesStillEligible(fullName: string, issueNumbers: 
     if (!issue.assignees?.some((assignee: any) => assignee.login?.toLowerCase() === user.login?.toLowerCase())) {
       throw new Error(`Issue #${number} is no longer assigned to the connected GitHub user. Nothing was published.`);
     }
-    const textLinked = pulls.some((pr) => new RegExp(`(?:^|[^\\\\w])#${number}(?:\\\\b|$)`, "i").test(`${pr.title}\\n${pr.body || ""}`));
+    const textLinked = pulls.some((pr) => new RegExp(`(?:^|[^\\w])#${number}(?:\\b|$)`, "i").test(`${pr.title}\n${pr.body || ""}`));
     const timelineLinked = timeline.some((event) => event.event === "cross-referenced" && Boolean(event.source?.issue?.pull_request));
     if (textLinked || timelineLinked) throw new Error(`Issue #${number} now has an associated pull request. Nothing was published.`);
   }
