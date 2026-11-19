@@ -81,6 +81,55 @@ export default function Home() {
     return () => {active=false;};
   },[]);
 
+  async function resumeCombinedJob(jobId:string, repository:string) {
+    localStorage.setItem("autoissue_active_combined_job",JSON.stringify({jobId,repository}));
+    let statusResponse=await fetch("/api/fix/batch?jobId="+encodeURIComponent(jobId),{cache:"no-store"});
+    let statusData=await readApiResponse(statusResponse);
+    let job=statusData.job;
+    const syncProgress=(items:any[])=>{
+      for(const item of items||[]) updateIssueProgress(repository,{issue:item.issue,stage:item.stage,message:item.message});
+    };
+    syncProgress(job.progress);
+    while(job.current_index<job.issue_numbers.length) {
+      let response:Response;
+      try {
+        response=await fetch("/api/fix/batch/step",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId})});
+      } catch {
+        response=await fetch("/api/fix/batch/step",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId})});
+      }
+      const data=await readApiResponse(response);
+      job=data.job;
+      syncProgress(job.progress);
+      setNotice("Processed "+job.current_index+" of "+job.issue_numbers.length+" issues for "+repository+". Preparing one combined PR…");
+    }
+    const finalResponse=await fetch("/api/fix/batch/finalize",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId})});
+    const finalData=await readApiResponse(finalResponse);
+    const result=finalData.result||{};
+    if(result.status==="created") {
+      setOutputs(old=>[...old,{repository,status:"created",pullRequestUrl:result.pullRequestUrl,solvedIssues:(result.includedIssues||[]).length,reason:"Implemented issues "+(result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")}]);
+    }
+    for(const item of result.issueResults||[]) if(item.status==="needs_attention") {
+      setOutputs(old=>[...old,{repository,issue:item.issue,status:"needs_attention",reason:(item.reason||"Needs attention")+(item.plan?.length?" · Plan: "+item.plan.join("; "):"")}]);
+    }
+    if(result.status!=="created" && !result.issueResults?.length) setOutputs(old=>[...old,{repository,status:"needs_attention",reason:result.reason||"No safe changes were produced."}]);
+    localStorage.removeItem("autoissue_active_combined_job");
+    return result;
+  }
+
+  useEffect(() => {
+    if(!user || working) return;
+    const saved=localStorage.getItem("autoissue_active_combined_job");
+    if(!saved) return;
+    try {
+      const job=JSON.parse(saved);
+      if(typeof job.jobId!=="string"||typeof job.repository!=="string") throw new Error("Invalid saved batch job.");
+      setWorking(true);setError("");setNotice("Resuming your saved combined batch for "+job.repository+"…");
+      resumeCombinedJob(job.jobId,job.repository).then(()=>setNotice("Combined batch finished. Review the pull request before merging."))
+        .catch(e=>setError(e instanceof Error?e.message:"Could not resume the combined batch."))
+        .finally(()=>setWorking(false));
+    } catch { localStorage.removeItem("autoissue_active_combined_job"); }
+  },[user]);
+
   const selectedCount = selected.length;
   const issueKey = (repo:string, number:number) => repo+"#"+number;
   const selectedByRepo = useMemo(() => {
@@ -142,10 +191,11 @@ export default function Home() {
         if(mode==="combined") {
           setNotice("Creating one combined PR for "+repository+"…");
           const response=await fetch("/api/fix/batch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({repository,mode,approvals})});
-          const data=await readProgressResponse(response,(event)=>updateIssueProgress(repository,event));
-          if(data.result?.status==="created")results.push({repository,status:"created",pullRequestUrl:data.result.pullRequestUrl,solvedIssues:(data.result.includedIssues||[]).length,reason:"Implemented issues "+(data.result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")});
-          for(const item of data.result?.issueResults||[]) if(item.status==="needs_attention") results.push({repository,issue:item.issue,status:"needs_attention",reason:(item.reason||"Needs attention")+(item.plan?.length?" · Plan: "+item.plan.join("; "):"")});
-          if(data.result?.status!=="created" && !data.result?.issueResults?.length)results.push({repository,status:"needs_attention",reason:data.result?.reason||"No safe changes were produced."});
+          const started=await readApiResponse(response);
+          const result=await resumeCombinedJob(started.jobId,repository);
+          if(result.status==="created")results.push({repository,status:"created",pullRequestUrl:result.pullRequestUrl,solvedIssues:(result.includedIssues||[]).length,reason:"Implemented issues "+(result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")});
+          for(const item of result.issueResults||[]) if(item.status==="needs_attention") results.push({repository,issue:item.issue,status:"needs_attention",reason:(item.reason||"Needs attention")+(item.plan?.length?" · Plan: "+item.plan.join("; "):"")});
+          if(result.status!=="created" && !result.issueResults?.length)results.push({repository,status:"needs_attention",reason:result.reason||"No safe changes were produced."});
         } else {
           setNotice("Creating separate PRs for selected issues in "+repository+"…");
           for(let start=0;start<approvals.length;start+=10) {
