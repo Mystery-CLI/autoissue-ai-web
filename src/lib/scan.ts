@@ -11,22 +11,17 @@ type Issue = {
   updated_at: string;
   pull_request?: unknown;
 };
-type Pull = { number: number; title: string; body: string | null; html_url: string; state: string };
 type ScanWarning = { issueNumber: number; message: string };
-
-const refsIssue = (text: string, n: number) =>
-  new RegExp("(?:^|[^\\w])#" + n + "(?:\\b|$)", "i").test(text);
 
 export async function scanRepository(fullName: string, assignedTo: string) {
   const login = assignedTo.trim();
   if (!login) throw new Error("Could not identify the connected GitHub account.");
 
-  const [repo, issues, pulls] = await Promise.all([
+  const [repo, issues] = await Promise.all([
     githubFetch<any>("/repos/" + fullName),
     githubFetchAll<Issue>(
       "/repos/" + fullName + "/issues?state=open&assignee=" + encodeURIComponent(login) + "&sort=updated&direction=desc",
     ),
-    githubFetchAll<Pull>("/repos/" + fullName + "/pulls?state=all&sort=updated&direction=desc"),
   ]);
 
   const assignedIssues = issues.filter(
@@ -34,18 +29,15 @@ export async function scanRepository(fullName: string, assignedTo: string) {
       !issue.pull_request &&
       issue.assignees?.some((assignee) => assignee.login.toLowerCase() === login.toLowerCase()),
   );
-  const textUnlinked = assignedIssues.filter(
-    (issue) => !pulls.some((pr) => refsIssue(pr.title + "\n" + (pr.body || ""), issue.number)),
-  );
-
   const timelineLinked = new Set<number>();
   const scanWarnings: ScanWarning[] = [];
 
-  // Check GitHub cross-reference events too. A PR can be linked without
-  // mentioning #N in its title or body. If verification fails, keep the issue
-  // out of the automation queue but report exactly which issue needs review.
-  for (let i = 0; i < textUnlinked.length; i += 5) {
-    const batch = textUnlinked.slice(i, i + 5);
+  // Use GitHub issue timeline cross-reference events as the source of truth.
+  // A bare "#123" in an unrelated PR body (for example dependency release notes)
+  // is not proof that the PR is linked to this issue. If verification fails,
+  // keep the issue out of the automation queue and report it for review.
+  for (let i = 0; i < assignedIssues.length; i += 5) {
+    const batch = assignedIssues.slice(i, i + 5);
     const checks = await Promise.all(
       batch.map(async (issue) => {
         try {
@@ -81,7 +73,7 @@ export async function scanRepository(fullName: string, assignedTo: string) {
     }
   }
 
-  const eligible = textUnlinked.filter(
+  const eligible = assignedIssues.filter(
     (issue) => !timelineLinked.has(issue.number) && !scanWarnings.some((warning) => warning.issueNumber === issue.number),
   );
   const eligibleNumbers = new Set(eligible.map((issue) => issue.number));
