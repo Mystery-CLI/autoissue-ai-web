@@ -16,6 +16,23 @@ function pickFiles(tree: any[], issue: any) {
 type IssueProgressEvent = { issue: number; stage: string; message: string };
 type ProgressCallback = (event: IssueProgressEvent) => void;
 
+// AI-generated prose is untrusted. Never let it add GitHub issue-closing
+// directives; only the deterministic issue list below may close issues.
+function cleanAiText(value: unknown, fallback = "") {
+  const cleaned = String(value ?? fallback)
+    .replace(/(?:^|\\n)\\s*(?:closes?|fix(?:es|ed)?|resolves?)\\s+#\\d+\\b[^\\n]*/gi, "\\n")
+    .replace(/\\b(?:closes?|fix(?:es|ed)?|resolves?)\\s+#\\d+\\b/gi, "")
+    .replace(/\\n{3,}/g, "\\n\\n")
+    .trim();
+  return cleaned || fallback;
+}
+
+function cleanAiPlan(value: unknown) {
+  return Array.isArray(value)
+    ? value.map((item) => cleanAiText(item)).filter(Boolean).slice(0, 12)
+    : [];
+}
+
 export async function createIssuePullRequest(fullName: string, issueNumber: number, onProgress?: ProgressCallback) {
   const progress = (stage: string, message: string) => onProgress?.({ issue: issueNumber, stage, message });
   progress("validating", "Checking issue status, permissions, and existing pull requests.");
@@ -47,15 +64,16 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
     if (typeof change.content !== "string" || change.content.length > 40000 || change.content.includes("\u0000")) throw new Error(`Invalid proposed file content: ${change.path}`);
     if (change.content === allowed.get(change.path)) throw new Error(`No actual change was proposed for ${change.path}.`);
   }
+  const summary = cleanAiText(proposal.summary, `Implemented a fix for issue #${issueNumber}.`);
   const branch = `autoissue/issue-${issueNumber}-${Date.now().toString(36)}`;
-  const body = `## Summary\n${proposal.summary}\n\nCloses #${issueNumber}\n\n---\n**Created by AutoIssue AI after your explicit approval.**\n\n- Tests: not run (disabled by project policy)\n- Builds: not run (disabled by project policy)\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.`;
+  const body = `## Summary\n${summary}\n\nCloses #${issueNumber}\n\n---\n**Created by AutoIssue AI after your explicit approval.**\n\n- Tests: not run (disabled by project policy)\n- Builds: not run (disabled by project policy)\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.`;
   progress("saving_changes", "Saving the proposed code changes to a new branch.");
   const published = await publishIssueChanges({
     fullName, repo, base, baseSha: ref.object.sha, baseTreeSha: commit.tree.sha,
     branch, title: `Fix #${issueNumber}: ${issue.title}`.slice(0, 250), body, changes, issueNumbers: [issueNumber],
   });
   progress("completed", "Pull request created successfully.");
-  return { status: "created", ...published, summary: proposal.summary, changedFiles: changes.map((change) => change.path) };
+  return { status: "created", ...published, summary, changedFiles: changes.map((change) => change.path) };
 }
 
 
@@ -132,7 +150,7 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
       const proposal = outcome.value.proposal;
       if (proposal.skip) {
         progress(issue.number, "needs_attention", proposal.reason || "The issue needs human review.");
-        issueResults.push({ issue: issue.number, status: "needs_attention", plan: proposal.plan?.length ? proposal.plan : ([]), reason: proposal.reason });
+        issueResults.push({ issue: issue.number, status: "needs_attention", plan: cleanAiPlan(proposal.plan), reason: cleanAiText(proposal.reason, "The issue needs human review.") });
         continue;
       }
       const allowed = new Map(outcome.value.files.map((file) => [file.path, file.content]));
@@ -148,7 +166,7 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
       if (conflict) { progress(issue.number, "needs_attention", conflict); issueResults.push({ issue: issue.number, status: "needs_attention", plan: proposal.plan?.length ? proposal.plan : ([]), reason: conflict }); continue; }
       for (const [path, content] of staged) combined.set(path, { content, issue: issue.number });
       progress(issue.number, "ready_for_pr", "Safe changes prepared; waiting for the combined pull request.");
-      issueResults.push({ issue: issue.number, status: "created", summary: proposal.summary, plan: proposal.plan?.length ? proposal.plan : ([]) });
+      issueResults.push({ issue: issue.number, status: "created", summary: cleanAiText(proposal.summary, `Implemented a fix for issue #${issue.number}.`), plan: cleanAiPlan(proposal.plan) });
     }
   }
 
@@ -203,7 +221,7 @@ export async function prepareCombinedIssue(fullName: string, issueNumber: number
   }
   if (!staged.size) throw new Error("The model did not produce a file change.");
   return {
-    issueResult: { issue: issueNumber, status: "created" as const, summary: proposal.summary, plan: proposal.plan || [] },
+    issueResult: { issue: issueNumber, status: "created" as const, summary: cleanAiText(proposal.summary, `Implemented a fix for issue #${issueNumber}.`), plan: cleanAiPlan(proposal.plan) },
     changes: [...staged.entries()].map(([path, content]) => ({ path, content, issue: issueNumber })),
   };
 }
