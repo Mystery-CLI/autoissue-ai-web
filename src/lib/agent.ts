@@ -8,6 +8,7 @@ const SYSTEM = [
   "Return JSON only: { skip, reason, summary, plan, changes }. plan is optional and should contain at most 3 short steps. changes must contain complete updated contents for existing supplied files only, maximum 5 files. If a safe useful fix can be made, make it even if it is not perfect. Set skip=true only when there is a concrete blocker or safety issue, not because the issue is broad or complex. Keep the fix small."
 ].join(" ");
 const client = () => new OpenAI({ apiKey: env("OPENROUTER_API_KEY"), baseURL: process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1" });
+// Shared shape for model-proposed file updates.
 export type ProposedChange = { path: string; content: string };
 
 export async function proposeFix(issue: any, files: { path: string; content: string }[], context: { discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[] } = {}) {
