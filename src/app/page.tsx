@@ -11,11 +11,11 @@ type IssueProgress = { repository:string; issue:number; stage:string; message:st
 type ProgressEvent = { issue:number; stage:string; message:string };
 
 function stagePercent(stage:string) {
-  const values:Record<string,number> = { queued:8, validating:20, planning:34, analyzing:50, fixing:72, ready_for_pr:84, creating_pr:94, completed:100, needs_attention:100 };
+  const values:Record<string,number> = { queued:5, validating:15, finding_files:35, writing_fix:65, ready_for_pr:82, saving_changes:90, creating_pr:95, completed:100, needs_attention:100 };
   return values[stage] ?? 12;
 }
 function stageLabel(stage:string) {
-  const labels:Record<string,string> = { queued:"Queued", validating:"Checking issue", planning:"Planning tasks", analyzing:"Analyzing code", fixing:"Implementing fix", ready_for_pr:"Fix prepared", creating_pr:"Creating pull request", completed:"Solved · PR created", needs_attention:"Needs attention" };
+  const labels:Record<string,string> = { queued:"Queued", validating:"Checking issue", finding_files:"Finding relevant files", writing_fix:"Writing the fix", ready_for_pr:"Fix prepared", saving_changes:"Saving changes", creating_pr:"Creating pull request", completed:"Solved · PR created", needs_attention:"Needs attention" };
   return labels[stage] || stage;
 }
 
@@ -81,6 +81,48 @@ export default function Home() {
     return () => {active=false;};
   },[]);
 
+  async function resumeCombinedJob(jobId:string, repository:string) {
+    localStorage.setItem("autoissue_active_combined_job",JSON.stringify({jobId,repository}));
+    let job:any=null;
+    const syncProgress=(items:any[])=>{
+      for(const item of items||[]) updateIssueProgress(repository,{issue:item.issue,stage:item.stage,message:item.message});
+    };
+    while(true) {
+      const response=await fetch("/api/fix/batch?jobId="+encodeURIComponent(jobId),{cache:"no-store"});
+      const data=await readApiResponse(response);
+      job=data.job;
+      syncProgress(job.progress);
+      if(job.status==="completed") break;
+      if(job.status==="failed") throw new Error(job.error||"The combined batch workflow failed.");
+      setNotice("Processed "+job.current_index+" of "+job.issue_numbers.length+" issues for "+repository+". The combined PR will be created when all issues finish…");
+      await new Promise(resolve=>setTimeout(resolve,2000));
+    }
+    const result=job.result||{};
+    if(result.status==="created") {
+      setOutputs(old=>[...old,{repository,status:"created",pullRequestUrl:result.pullRequestUrl,solvedIssues:(result.includedIssues||[]).length,reason:"Implemented issues "+(result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")}]);
+    }
+    for(const item of result.issueResults||[]) if(item.status==="needs_attention") {
+      setOutputs(old=>[...old,{repository,issue:item.issue,status:"needs_attention",reason:(item.reason||"Needs attention")+(item.plan?.length?" · Plan: "+item.plan.join("; "):"")}]);
+    }
+    if(result.status!=="created" && !result.issueResults?.length) setOutputs(old=>[...old,{repository,status:"needs_attention",reason:result.reason||"No safe changes were produced."}]);
+    localStorage.removeItem("autoissue_active_combined_job");
+    return result;
+  }
+
+  useEffect(() => {
+    if(!user || working) return;
+    const saved=localStorage.getItem("autoissue_active_combined_job");
+    if(!saved) return;
+    try {
+      const job=JSON.parse(saved);
+      if(typeof job.jobId!=="string"||typeof job.repository!=="string") throw new Error("Invalid saved batch job.");
+      setWorking(true);setError("");setNotice("Resuming your saved combined batch for "+job.repository+"…");
+      resumeCombinedJob(job.jobId,job.repository).then(()=>setNotice("Combined batch finished. Review the pull request before merging."))
+        .catch(e=>setError(e instanceof Error?e.message:"Could not resume the combined batch."))
+        .finally(()=>setWorking(false));
+    } catch { localStorage.removeItem("autoissue_active_combined_job"); }
+  },[user]);
+
   const selectedCount = selected.length;
   const issueKey = (repo:string, number:number) => repo+"#"+number;
   const selectedByRepo = useMemo(() => {
@@ -142,10 +184,12 @@ export default function Home() {
         if(mode==="combined") {
           setNotice("Creating one combined PR for "+repository+"…");
           const response=await fetch("/api/fix/batch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({repository,mode,approvals})});
-          const data=await readProgressResponse(response,(event)=>updateIssueProgress(repository,event));
-          if(data.result?.status==="created")results.push({repository,status:"created",pullRequestUrl:data.result.pullRequestUrl,solvedIssues:(data.result.includedIssues||[]).length,reason:"Implemented issues "+(data.result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")});
-          for(const item of data.result?.issueResults||[]) if(item.status==="needs_attention") results.push({repository,issue:item.issue,status:"needs_attention",reason:(item.reason||"Needs attention")+(item.plan?.length?" · Plan: "+item.plan.join("; "):"")});
-          if(data.result?.status!=="created" && !data.result?.issueResults?.length)results.push({repository,status:"needs_attention",reason:data.result?.reason||"No safe changes were produced."});
+          const started=await readApiResponse(response);
+          localStorage.setItem("autoissue_active_combined_job",JSON.stringify({jobId:started.jobId,repository}));
+          const result=await resumeCombinedJob(started.jobId,repository);
+          if(result.status==="created")results.push({repository,status:"created",pullRequestUrl:result.pullRequestUrl,solvedIssues:(result.includedIssues||[]).length,reason:"Implemented issues "+(result.includedIssues||[]).map((n:number)=>"#"+n).join(", ")});
+          for(const item of result.issueResults||[]) if(item.status==="needs_attention") results.push({repository,issue:item.issue,status:"needs_attention",reason:(item.reason||"Needs attention")+(item.plan?.length?" · Plan: "+item.plan.join("; "):"")});
+          if(result.status!=="created" && !result.issueResults?.length)results.push({repository,status:"needs_attention",reason:result.reason||"No safe changes were produced."});
         } else {
           setNotice("Creating separate PRs for selected issues in "+repository+"…");
           for(let start=0;start<approvals.length;start+=10) {
@@ -211,7 +255,7 @@ export default function Home() {
             <label className="btn btn-secondary" style={{display:"inline-flex",alignItems:"center",gap:8,cursor:"pointer"}}><input type="radio" checked={mode==="combined"} onChange={()=>setMode("combined")}/> One combined PR per repository</label>
           </div>
           <div className="repo-meta" style={{marginBottom:14}}>A pull request belongs to one repository, so issues selected from different repositories are processed separately by repository.</div>
-          <button className="btn btn-primary" disabled={working||!selectedCount} onClick={()=>{if(window.confirm("Approve AutoIssue AI to fix "+selectedCount+" selected issue(s) and create "+(mode==="combined"?"one combined PR per repository":"separate PRs")+"? No tests or builds will run. Nothing will be merged."))createPullRequests();}}>{working?<><span className="spinner"/> Creating PRs…</>:<><GitPullRequest size={16} style={{verticalAlign:"middle",marginRight:7}}/>Approve & create pull requests</>}</button>
+          <button className="btn btn-primary" disabled={working||!selectedCount} onClick={()=>{if(window.confirm("Approve AutoIssue AI to fix "+selectedCount+" selected issue(s) and create "+(mode==="combined"?"one combined PR per repository":"separate PRs")+"? No tests or builds will run. Nothing will be merged."))createPullRequests();}}>{working?<><span className="spinner"/> Working on issues…</>:<><GitPullRequest size={16} style={{verticalAlign:"middle",marginRight:7}}/>Approve & create pull requests</>}</button>
         </div>}
       </section>}
       {outputs.length>0&&<section style={{marginTop:24}}><h2 style={{font:"700 18px Manrope",marginBottom:12}}>Pull request results</h2><div className="repo-card">{outputs.map((result,i)=><div className="issue" key={i}><div style={{flex:1}}><div className="issue-title">{result.repository}{result.issue?" · #"+result.issue:""}</div><div className={"status "+(result.status==="created"?"good":"warn")}>{result.status==="created"?"Pull request created":result.status==="needs_attention"?"Needs attention":"Failed"}</div>{(result.reason||result.error)&&<div className="repo-meta">{result.reason||result.error}</div>}</div>{result.pullRequestUrl&&<a className="btn btn-secondary" href={result.pullRequestUrl} target="_blank" rel="noreferrer" style={{textDecoration:"none"}}><GitPullRequest size={15} style={{verticalAlign:"middle",marginRight:6}}/>Open PR</a>}</div>)}</div></section>}

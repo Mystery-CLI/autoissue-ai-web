@@ -7,8 +7,12 @@ export async function inspectIssueDiscussion(fullName: string, issueNumber: numb
     githubFetchAll<any>(`/repos/${fullName}/issues/${issueNumber}/comments`),
     githubFetchAll<any>(`/repos/${fullName}/issues/${issueNumber}/timeline`),
   ]);
+  // Only an actual timeline cross-reference to an OPEN PR is a duplicate.
+  // Closed or merged PRs must not permanently block a later legitimate fix.
   const linkedPullRequest = timeline.some((event) =>
-    event.event === "cross-referenced" && Boolean(event.source?.issue?.pull_request)
+    event.event === "cross-referenced" &&
+    Boolean(event.source?.issue?.pull_request) &&
+    event.source?.issue?.state === "open"
   );
   return {
     linkedPullRequest,
@@ -54,10 +58,7 @@ export async function loadRepositoryInstructions(fullName: string, tree: any[]) 
 }
 
 export async function assertIssuesStillEligible(fullName: string, issueNumbers: number[]) {
-  const [user, pulls] = await Promise.all([
-    githubFetch<any>("/user"),
-    githubFetchAll<any>(`/repos/${fullName}/pulls?state=all`),
-  ]);
+  const user = await githubFetch<any>("/user");
   for (const number of issueNumbers) {
     const [issue, timeline] = await Promise.all([
       githubFetch<any>(`/repos/${fullName}/issues/${number}`),
@@ -69,9 +70,12 @@ export async function assertIssuesStillEligible(fullName: string, issueNumbers: 
     if (!issue.assignees?.some((assignee: any) => assignee.login?.toLowerCase() === user.login?.toLowerCase())) {
       throw new Error(`Issue #${number} is no longer assigned to the connected GitHub user. Nothing was published.`);
     }
-    const textLinked = pulls.some((pr) => new RegExp(`(?:^|[^\\w])#${number}(?:\\b|$)`, "i").test(`${pr.title}\n${pr.body || ""}`));
-    const timelineLinked = timeline.some((event) => event.event === "cross-referenced" && Boolean(event.source?.issue?.pull_request));
-    if (textLinked || timelineLinked) throw new Error(`Issue #${number} now has an associated pull request. Nothing was published.`);
+    const timelineLinked = timeline.some((event) =>
+      event.event === "cross-referenced" &&
+      Boolean(event.source?.issue?.pull_request) &&
+      event.source?.issue?.state === "open"
+    );
+    if (timelineLinked) throw new Error(`Issue #${number} now has an open, GitHub-linked pull request. Nothing was published.`);
   }
 }
 
