@@ -133,7 +133,7 @@ export default function Home() {
             <input type="checkbox" checked={selected.includes(issueKey(repo.repository,issue.number))} onChange={()=>toggleIssue(issueKey(repo.repository,issue.number))} disabled={!selected.includes(issueKey(repo.repository,issue.number))&&selected.length>=100}/>
             <span className="issue-num">#{issue.number}</span><span style={{flex:1,minWidth:0}}><a className="issue-title" href={issue.url} target="_blank" rel="noreferrer" onClick={e=>e.stopPropagation()} style={{color:"inherit",textDecoration:"none"}}>{issue.title} <ExternalLink size={12} style={{verticalAlign:"middle",color:"var(--muted)"}}/></a><span className="issue-labels">{issue.labels.slice(0,4).map(label=><span className="label" key={label}>{label}</span>)}</span></span>
           </label>)}
-        </article>)}</div>}
+        </>}</article>)}</div>}
         {selectedCount>0&&<div className="panel" style={{marginTop:18}}>
           <div className="sectionhead"><div><div className="eyebrow">Selected issues</div><h2 style={{marginTop:6}}>{selectedCount} selected</h2></div></div>
           <div style={{display:"flex",gap:10,flexWrap:"wrap",marginBottom:16}}>
