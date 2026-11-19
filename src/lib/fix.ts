@@ -39,7 +39,7 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
       const blob = await githubFetch<any>(`/repos/${fullName}/git/blobs/${file.sha}`);
       if (blob.encoding !== "base64") continue;
       const text = Buffer.from(blob.content.replace(/\n/g, ""), "base64").toString("utf8");
-      if (text.includes("\u0000") || text.length > 18000) continue;
+      if (text.includes("\u0000") || text.length > 12000) continue;
       contents.push({ path: file.path, content: text });
     } catch { /* skip unreadable candidate */ }
     if (contents.length >= 8 || contents.reduce((sum, file) => sum + file.content.length, 0) >= 60000) break;
@@ -94,15 +94,15 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
     const candidates = pickFiles(tree.tree || [], issue);
     const contents: { path: string; content: string }[] = [];
     for (const file of candidates) {
-      if (file.size > 18000) continue;
+      if (file.size > 12000) continue;
       try {
         const blob = await githubFetch<any>(`/repos/${fullName}/git/blobs/${file.sha}`);
         if (blob.encoding !== "base64") continue;
         const text = Buffer.from(blob.content.replace(/\n/g, ""), "base64").toString("utf8");
-        if (text.includes("\u0000") || text.length > 18000) continue;
+        if (text.includes("\u0000") || text.length > 12000) continue;
         contents.push({ path: file.path, content: text });
       } catch { /* skip unreadable candidate */ }
-      if (contents.length >= 12) break;
+      if (contents.length >= 8 || contents.reduce((sum, file) => sum + file.content.length, 0) >= 60000) break;
     }
     if (!contents.length) { skipped.push({ issue: issue.number, reason: "No suitable source files could be read." }); continue; }
     const discussion = discussions[issues.findIndex((item) => item.number === issue.number)];
