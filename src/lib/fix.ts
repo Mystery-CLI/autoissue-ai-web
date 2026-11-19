@@ -1,4 +1,4 @@
-import { githubFetch, githubFetchAll } from "@/lib/github";
+import { githubFetch } from "@/lib/github";
 import { proposeFix } from "@/lib/agent";
 import { inspectIssueDiscussion, loadRepositoryInstructions, publishIssueChanges } from "@/lib/github-workflow";
 
@@ -19,16 +19,14 @@ type ProgressCallback = (event: IssueProgressEvent) => void;
 export async function createIssuePullRequest(fullName: string, issueNumber: number, onProgress?: ProgressCallback) {
   const progress = (stage: string, message: string) => onProgress?.({ issue: issueNumber, stage, message });
   progress("validating", "Checking issue status, permissions, and existing pull requests.");
-  const [repo, issue, pulls, discussion] = await Promise.all([
+  const [repo, issue, discussion] = await Promise.all([
     githubFetch<any>(`/repos/${fullName}`),
     githubFetch<any>(`/repos/${fullName}/issues/${issueNumber}`),
-    githubFetchAll<any>(`/repos/${fullName}/pulls?state=all`),
     inspectIssueDiscussion(fullName, issueNumber),
   ]);
   if (issue.pull_request) throw new Error("That number is a pull request, not an issue.");
   if (issue.state !== "open") throw new Error("This issue is no longer open.");
-  const hasPr = pulls.some((p) => new RegExp(`(?:^|[^\\w])#${issueNumber}(?:\\b|$)`, "i").test(`${p.title}\n${p.body || ""}`));
-  if (hasPr || discussion.linkedPullRequest) throw new Error("An existing linked pull request was found. Skipping to avoid duplicates.");
+  if (discussion.linkedPullRequest) throw new Error("An existing linked pull request was found. Skipping to avoid duplicates.");
   if (issue.locked) throw new Error("This issue conversation is locked. AutoIssue will not modify it.");
   progress("finding_files", "Finding the few source files most relevant to this issue.");
   const base = repo.default_branch;
@@ -86,10 +84,9 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
   const progress = (issue: number, stage: string, message: string) => onProgress?.({ issue, stage, message });
   for (const number of issueNumbers) progress(number, "queued", "Waiting to be processed.");
   if (!issueNumbers.length || issueNumbers.length > 50) throw new Error("Select between 1 and 50 issues for one combined pull request.");
-  const [repo, issues, pulls, discussions] = await Promise.all([
+  const [repo, issues, discussions] = await Promise.all([
     githubFetch<any>("/repos/" + fullName),
     Promise.all(issueNumbers.map((number) => githubFetch<any>("/repos/" + fullName + "/issues/" + number))),
-    githubFetchAll<any>("/repos/" + fullName + "/pulls?state=all"),
     Promise.all(issueNumbers.map((number) => inspectIssueDiscussion(fullName, number))),
   ]);
   const base = repo.default_branch;
@@ -97,8 +94,7 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
     progress(issues[i].number, "validating", "Checking issue status and duplicate pull requests.");
     const issue = issues[i];
     if (issue.pull_request || issue.state !== "open") throw new Error("Issue #" + issue.number + " is no longer an open issue.");
-    const textLinked = pulls.some((pr) => new RegExp("(?:^|[^\\w])#" + issue.number + "(?:\\b|$)", "i").test((pr.title || "") + "\n" + (pr.body || "")));
-    if (discussions[i]?.linkedPullRequest || textLinked) throw new Error("Issue #" + issue.number + " already has a linked pull request. Refresh the scan first.");
+    if (discussions[i]?.linkedPullRequest) throw new Error("Issue #" + issue.number + " already has a linked pull request. Refresh the scan first.");
     if (issue.locked) throw new Error("Issue #" + issue.number + " has a locked conversation.");
   }
   const ref = await githubFetch<any>("/repos/" + fullName + "/git/ref/heads/" + encodeURIComponent(base).replaceAll("%2F", "/"));
