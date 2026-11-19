@@ -11,11 +11,11 @@ type IssueProgress = { repository:string; issue:number; stage:string; message:st
 type ProgressEvent = { issue:number; stage:string; message:string };
 
 function stagePercent(stage:string) {
-  const values:Record<string,number> = { queued:8, validating:20, planning:34, analyzing:50, fixing:72, ready_for_pr:84, creating_pr:94, completed:100, needs_attention:100 };
+  const values:Record<string,number> = { queued:5, validating:15, finding_files:35, writing_fix:65, ready_for_pr:82, saving_changes:90, creating_pr:95, completed:100, needs_attention:100 };
   return values[stage] ?? 12;
 }
 function stageLabel(stage:string) {
-  const labels:Record<string,string> = { queued:"Queued", validating:"Checking issue", planning:"Planning tasks", analyzing:"Analyzing code", fixing:"Implementing fix", ready_for_pr:"Fix prepared", creating_pr:"Creating pull request", completed:"Solved · PR created", needs_attention:"Needs attention" };
+  const labels:Record<string,string> = { queued:"Queued", validating:"Checking issue", finding_files:"Finding relevant files", writing_fix:"Writing the fix", ready_for_pr:"Fix prepared", saving_changes:"Saving changes", creating_pr:"Creating pull request", completed:"Solved · PR created", needs_attention:"Needs attention" };
   return labels[stage] || stage;
 }
 
@@ -211,7 +211,7 @@ export default function Home() {
             <label className="btn btn-secondary" style={{display:"inline-flex",alignItems:"center",gap:8,cursor:"pointer"}}><input type="radio" checked={mode==="combined"} onChange={()=>setMode("combined")}/> One combined PR per repository</label>
           </div>
           <div className="repo-meta" style={{marginBottom:14}}>A pull request belongs to one repository, so issues selected from different repositories are processed separately by repository.</div>
-          <button className="btn btn-primary" disabled={working||!selectedCount} onClick={()=>{if(window.confirm("Approve AutoIssue AI to fix "+selectedCount+" selected issue(s) and create "+(mode==="combined"?"one combined PR per repository":"separate PRs")+"? No tests or builds will run. Nothing will be merged."))createPullRequests();}}>{working?<><span className="spinner"/> Creating PRs…</>:<><GitPullRequest size={16} style={{verticalAlign:"middle",marginRight:7}}/>Approve & create pull requests</>}</button>
+          <button className="btn btn-primary" disabled={working||!selectedCount} onClick={()=>{if(window.confirm("Approve AutoIssue AI to fix "+selectedCount+" selected issue(s) and create "+(mode==="combined"?"one combined PR per repository":"separate PRs")+"? No tests or builds will run. Nothing will be merged."))createPullRequests();}}>{working?<><span className="spinner"/> Working on issues…</>:<><GitPullRequest size={16} style={{verticalAlign:"middle",marginRight:7}}/>Approve & create pull requests</>}</button>
         </div>}
       </section>}
       {outputs.length>0&&<section style={{marginTop:24}}><h2 style={{font:"700 18px Manrope",marginBottom:12}}>Pull request results</h2><div className="repo-card">{outputs.map((result,i)=><div className="issue" key={i}><div style={{flex:1}}><div className="issue-title">{result.repository}{result.issue?" · #"+result.issue:""}</div><div className={"status "+(result.status==="created"?"good":"warn")}>{result.status==="created"?"Pull request created":result.status==="needs_attention"?"Needs attention":"Failed"}</div>{(result.reason||result.error)&&<div className="repo-meta">{result.reason||result.error}</div>}</div>{result.pullRequestUrl&&<a className="btn btn-secondary" href={result.pullRequestUrl} target="_blank" rel="noreferrer" style={{textDecoration:"none"}}><GitPullRequest size={15} style={{verticalAlign:"middle",marginRight:6}}/>Open PR</a>}</div>)}</div></section>}
