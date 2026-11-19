@@ -1,9 +1,17 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { db } from "@/lib/db";
 import { decryptToken } from "@/lib/crypto";
 import { getSession } from "@/lib/session";
 
+const workflowGithubUser = new AsyncLocalStorage<number>();
+
+export function withGitHubUser<T>(githubId: number, callback: () => Promise<T>): Promise<T> {
+  return workflowGithubUser.run(githubId, callback);
+}
+
 export async function githubFetch<T = any>(path: string, init: RequestInit = {}): Promise<T> {
-  const session = await getSession();
+  const workflowGithubId = workflowGithubUser.getStore();
+  const session = workflowGithubId ? { githubId: workflowGithubId } : await getSession();
   if (!session) throw new Error("Please connect your GitHub account first.");
   const { data, error } = await db.from("autoissue_users").select("encrypted_access_token,token_iv,token_auth_tag").eq("github_id", session.githubId).single();
   if (error || !data) throw new Error("Your GitHub connection could not be loaded. Please reconnect.");
@@ -29,7 +37,8 @@ export async function githubFetchAll<T = any>(path: string, maxPages = 100): Pro
 }
 
 export async function githubTokenForCurrentUser(): Promise<string> {
-  const session = await getSession();
+  const workflowGithubId = workflowGithubUser.getStore();
+  const session = workflowGithubId ? { githubId: workflowGithubId } : await getSession();
   if (!session) throw new Error("Please connect your GitHub account first.");
   const { data, error } = await db.from("autoissue_users").select("encrypted_access_token,token_iv,token_auth_tag").eq("github_id", session.githubId).single();
   if (error || !data) throw new Error("GitHub connection missing. Please reconnect.");
