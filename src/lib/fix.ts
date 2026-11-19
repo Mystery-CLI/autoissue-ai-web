@@ -159,7 +159,7 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
     return { status: "needs_attention", reason: "No selected issue produced a safe file change. Every selected issue is listed with its task breakdown and blocker.", issueResults, includedIssues: [] };
   }
 
-  const branch = "autoissue/batch-" + issueNumbers.join("-") + "-" + Date.now().toString(36);
+  const branch = "autoissue/batch-" + jobId.replaceAll("-", "").slice(0, 16);
   const changes = [...combined.entries()].map(([path, value]) => ({ path, content: value.content }));
   const closes = completed.map((item) => "Closes #" + item.issue).join("\n");
   const report = issueResults.map((item) => item.status === "created"
@@ -210,10 +210,10 @@ export async function prepareCombinedIssue(fullName: string, issueNumber: number
 }
 
 export async function publishPreparedCombinedBatch(args: {
-  fullName: string; issueNumbers: number[]; base: string; baseSha: string; baseTreeSha: string;
+  fullName: string; issueNumbers: number[]; base: string; baseSha: string; baseTreeSha: string; jobId: string;
   issueResults: CombinedIssueResult[]; changes: {path:string;content:string;issue:number}[];
 }) {
-  const { fullName, issueNumbers, base, baseSha, baseTreeSha, issueResults, changes } = args;
+  const { fullName, issueNumbers, base, baseSha, baseTreeSha, jobId, issueResults, changes } = args;
   const completed = issueResults.filter((item) => item.status === "created");
   const needsAttention = issueResults.filter((item) => item.status === "needs_attention");
   if (!changes.length) return { status: "needs_attention", reason: "No selected issue produced a safe file change.", issueResults, includedIssues: [] };
@@ -231,6 +231,11 @@ export async function publishPreparedCombinedBatch(args: {
     ? "- [x] #" + item.issue + ": " + (item.summary || "Implemented") + "\\n  - Tasks: " + (item.plan.join("; ") || "Implementation completed")
     : "- [ ] #" + item.issue + ": NEEDS ATTENTION — " + (item.reason || "Blocked") + "\\n  - Tasks: " + (item.plan.join("; ") || "Further investigation required")).join("\\n");
   const body = "## Selected issue coverage\\n" + report + "\\n\\n## Implemented issues\\n" + completed.map((item) => "- #" + item.issue + ": " + (item.summary || "Implemented")).join("\\n") + "\\n\\n" + closes + "\\n\\n---\\n**Created by AutoIssue AI after your explicit approval.**\\n\\n- Every selected issue is accounted for above; unchecked items are not claimed as fixed.\\n- Tests: not run (disabled by project policy)\\n- Builds: not run (disabled by project policy)\\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.";
+  const existingPulls = await githubFetch<any[]>("/repos/" + fullName + "/pulls?state=all&per_page=100");
+  const existing = existingPulls.find((pr) => pr.head?.ref === branch && pr.base?.ref === base);
+  if (existing) return { status: "created", pullRequestUrl: existing.html_url, pullRequestNumber: existing.number, branch,
+    headRepository: existing.head?.repo?.full_name || fullName, usedFork: existing.head?.repo?.full_name?.toLowerCase() !== fullName.toLowerCase(),
+    includedIssues: completed.map((item) => item.issue), needsAttention: needsAttention.map((item) => ({ issue: item.issue, reason: item.reason, plan: item.plan })), issueResults };
   const published = await publishIssueChanges({ fullName, repo, base, baseSha, baseTreeSha, branch,
     title: "Fix " + completed.length + " of " + issueNumbers.length + " selected issue(s): " + issueNumbers.map((n) => "#" + n).join(", "),
     body, changes: finalChanges, issueNumbers: completed.map((item) => item.issue) });
