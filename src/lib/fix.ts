@@ -80,19 +80,19 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
 type CombinedIssueResult = { issue: number; status: "created" | "needs_attention"; summary?: string; plan: string[]; reason?: string };
 
 async function readIssueFiles(fullName: string, tree: any[], issue: any) {
-  const candidates = pickFiles(tree, issue).filter((file) => file.size <= 8000).slice(0, 8);
+  const candidates = pickFiles(tree, issue).filter((file) => file.size <= 12000).slice(0, 18);
   const blobs = await Promise.allSettled(candidates.map(async (file) => {
     const blob = await githubFetch<any>("/repos/" + fullName + "/git/blobs/" + file.sha);
     if (blob.encoding !== "base64") return null;
     const content = Buffer.from(blob.content.replace(/\n/g, ""), "base64").toString("utf8");
-    if (content.includes("\u0000") || content.length > 8000) return null;
+    if (content.includes("\u0000") || content.length > 12000) return null;
     return { path: file.path, content };
   }));
   const selected: { path: string; content: string }[] = [];
   let total = 0;
   for (const item of blobs) {
     if (item.status !== "fulfilled" || !item.value) continue;
-    if (selected.length >= 5 || total + item.value.content.length > 30000) break;
+    if (selected.length >= 10 || total + item.value.content.length > 45000) break;
     selected.push(item.value); total += item.value.content.length;
   }
   return selected;
