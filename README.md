@@ -5,22 +5,25 @@ A polished, Vercel-hosted web app for scanning repositories and creating AI-assi
 ## User experience
 
 1. Sign in with GitHub.
-2. Choose a repository from the searchable GitHub repository picker, or enter `owner/repository` manually, then scan it.
-3. AutoIssue lists open issues that do not appear to have an associated pull request.
-4. Review the list and approve or decline the batch for that repository.
-5. If approved, AutoIssue works through that repository's issues one at a time, creates a branch and pull request for each successful fix, then moves on to the next repository only when you approve its batch.
+2. Select **Scan my GitHub account**.
+3. AutoIssue scans accessible, non-archived repositories for open issues assigned to the connected GitHub user, excluding issues with an existing pull request reference or GitHub cross-reference event.
+4. Review issues grouped by repository, select the ones you want, and choose separate PRs or one combined PR per repository.
+5. Explicitly approve the selected issues. AutoIssue rechecks each issue and the source branch before publishing any PR.
 
 The browser does not silently approve work. Each repository batch requires a confirmation. There is no unattended schedule or background autonomous run.
 
 ## Safety policy
 
 - Only open GitHub issues are considered; pull requests are excluded.
-- Existing PR references are filtered before presenting issues and checked again immediately before fixing.
-- A repository batch requires explicit user confirmation.
+- Existing PR references and GitHub issue-timeline cross-reference events are checked during scanning and rechecked before publishing.
+- Issue state, assignment, lock status, comments, and timeline context are inspected; issues that are no longer open/assigned or have become linked to a PR are skipped.
+- Repository guidance files such as `AGENTS.md`, `CONTRIBUTING.md`, and `README.md` are supplied to the model as untrusted project context. They cannot override AutoIssue safety rules.
+- A repository batch requires explicit user confirmation, and short-lived approval tokens are bound to the GitHub user, repository, and issue.
 - The model is instructed to make small, focused changes only. Ambiguous or risky issues are skipped.
 - The patch can only update existing, supplied source/documentation files. Secret paths, tests, dependency manifests/lockfiles, CI, workflows, and deployment files are blocked.
 - No tests or builds are run. No shell commands are executed.
-- Branches are created from the repository default branch. Pull requests are opened against that branch.
+- Before preparing changes, AutoIssue reads the latest default-branch ref, commit, and tree through GitHub APIs. The hosted service does not maintain a local clone, so it refreshes the upstream ref instead of running `git pull`. It checks that the upstream default branch has not advanced before publishing; if it has, the operation stops and asks for a fresh scan and approval.
+- If the connected user can push to the original repository, AutoIssue creates its feature branch there. Otherwise it attempts to create or use the connected user's fork, verifies that the fork is synchronized with the exact upstream base commit, and opens a cross-repository PR. If fork creation, permissions, or synchronization fail, it stops without guessing.
 - AutoIssue never merges PRs.
 - GitHub OAuth tokens are encrypted at rest using AES-256-GCM before storage in Supabase. Session cookies are HTTP-only and signed.
 
@@ -102,11 +105,11 @@ Set `GITHUB_CALLBACK_URL=http://localhost:3000/api/auth/github/callback` and reg
 
 ## Important limitations of this first hosted release
 
-- The scan checks up to 100 open issues and 100 pull requests per repository. Repositories with larger queues need pagination support.
-- PR association is detected by issue-number references in PR titles/bodies. A PR that is associated only through a GitHub timeline event but never mentions the issue number may not be detected. The fix endpoint repeats the same check before publishing.
+- GitHub REST pagination is used for repository issues, pull requests, issue comments, and timeline events. Very large accounts can still hit GitHub API rate limits; repositories that cannot be checked safely are reported as scan errors or their issues are excluded.
+- Linked PR detection checks PR title/body references and GitHub cross-reference timeline events. GitHub permissions and organization policies can still prevent forking or opening a PR; AutoIssue stops and reports the reason.
 - The model sees a bounded, relevance-ranked sample of up to 12 text files, not the entire repository. It skips if context is inadequate; it can still make mistakes. Review every PR.
 - The UI processes one issue per request and uses a 60-second function budget. If a model call or GitHub operation exceeds that limit, the issue may fail and should be retried after checking the repository's branches/PRs.
-- Each user must have permission to read the repository and create branches/PRs. Branch protection and organization policies still apply.
+- The connected account must be able to read the repository. It needs push permission to create a branch in the original repository, or permission to create/use a fork. Branch rulesets, organization fork policies, and repository policies may still block work; AutoIssue stops instead of bypassing them.
 - OAuth `repo` scope is broad. Only connect accounts whose repository access you intend to grant to AutoIssue. Users can revoke the OAuth App under GitHub Settings → Applications.
 - For a public multi-tenant launch, add rate limiting, abuse monitoring, billing/quotas, data retention controls, admin observability, and preferably migrate to a GitHub App with repository selection.
 
