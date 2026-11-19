@@ -9,7 +9,6 @@ const SYSTEM = [
 ].join(" ");
 const client = () => new OpenAI({ apiKey: env("OPENROUTER_API_KEY"), baseURL: process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1" });
 export type ProposedChange = { path: string; content: string };
-export type ProposedChange = { path: string; content: string };
 
 export async function proposeFix(issue: any, files: { path: string; content: string }[], context: { discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[] } = {}) {
   const result = await client().chat.completions.create({
