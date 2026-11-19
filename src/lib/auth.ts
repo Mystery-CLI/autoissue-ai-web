@@ -61,7 +61,10 @@ export async function finishGitHubOAuth(code: string, state: string, expectedSta
     token_updated_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   });
-  if (error) throw new Error("Could not securely save your GitHub connection.");
+  if (error) {
+    console.error("Supabase GitHub-token save failed:", { code: error.code, message: error.message, details: error.details, hint: error.hint });
+    throw new Error(`Supabase save failed (${error.code || "unknown"}): ${error.message}`);
+  }
 
   const sessionToken = await createSessionToken(user.id, user.login);
   return { user, sessionToken };
