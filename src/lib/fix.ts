@@ -7,11 +7,31 @@ const SECRET_FILE = /(^|\/)(\.env($|\.)|.*\.(pem|key|p12|pfx)|id_rsa|id_ed25519|
 const FORBIDDEN = /(^|\/)(\.github|\.vercel|node_modules|dist|build|coverage|vendor|target)(\/|$)|(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|Cargo\.lock|requirements[^/]*\.txt|.*\.test\.[^/]+|.*\.spec\.[^/]+|.*_test\.[^/]+)$/i;
 const SOURCE = /\.(py|js|jsx|ts|tsx|go|rs|java|cs|php|rb|swift|kt|html|css|scss|md|toml|ya?ml|json)$/i;
 function validPath(path: string) { return typeof path === "string" && path.length < 240 && !path.startsWith("/") && !path.split("/").includes("..") && !SECRET_FILE.test(path) && !FORBIDDEN.test(path) && SOURCE.test(path); }
+function issueSearchTerms(issue: any) {
+  const text = `${issue.title} ${issue.body || ""}`.toLowerCase();
+  const words = text.match(/[a-z0-9_]{3,}/g) || [];
+  const stop = new Set(["the", "and", "for", "that", "this", "with", "from", "when", "should", "does", "have", "into", "after", "before", "issue", "bug"]);
+  return { text, words: [...new Set(words.filter((word) => !stop.has(word)))] };
+}
 function pickFiles(tree: any[], issue: any) {
-  const words = `${issue.title} ${issue.body || ""}`.toLowerCase().match(/[a-z0-9_]{3,}/g) || [];
+  const { text, words } = issueSearchTerms(issue);
+  const frontendIntent = /\b(react|frontend|front-end|component|route|routing|unmount|hook|state|search|filter|ui|page)\b/i.test(text);
+  const contractIntent = /\b(contract|soroban|stellar|xdr|cid|immutable|attestation|on-chain|wasm)\b/i.test(text);
+  const serverIntent = /\b(server|api|endpoint|middleware|request|response|cors|rate limit|preflight|database)\b/i.test(text);
   const files = tree.filter((x) => x.type === "blob" && validPath(x.path) && !x.path.split("/").some((p: string) => SKIP_DIRS.has(p)));
-  return files.map((f) => ({ ...f, score: words.reduce((s, w) => s + (f.path.toLowerCase().includes(w) ? 3 : 0), 0) + (/(src|app|lib|pages)\//i.test(f.path) ? 1 : 0) }))
-    .sort((a, b) => b.score - a.score || a.path.split("/").length - b.path.split("/").length).slice(0, 18);
+  return files.map((f) => {
+    const path = f.path.toLowerCase();
+    let score = words.reduce((sum, word) => sum + (path.includes(word) ? (word.length >= 6 ? 5 : 3) : 0), 0);
+    if (/(^|\/)(src|app|lib|pages|components|hooks|context)\//i.test(f.path)) score += 2;
+    if (frontendIntent && (/\.(tsx|jsx)$/.test(path) || /(^|\/)(frontend|web|client|ui)\//.test(path))) score += 9;
+    if (frontendIntent && /(component|search|filter|route|navigation|context|hook)/i.test(path)) score += 8;
+    if (contractIntent && /(^|\/)(contracts?|soroban|stellar|sdk)\//i.test(path)) score += 9;
+    if (contractIntent && /\.(rs|ts|js)$/.test(path)) score += 3;
+    if (serverIntent && /(^|\/)(server|api|middleware|routes?|src)\//i.test(path)) score += 7;
+    if (/\.(test|spec)\.[^.]+$|_test\.[^.]+$/i.test(path)) score -= 100;
+    if (/^(docs|documentation)\//i.test(path)) score -= 2;
+    return { ...f, score };
+  }).sort((a, b) => b.score - a.score || a.path.split("/").length - b.path.split("/").length).slice(0, 40);
 }
 type IssueProgressEvent = { issue: number; stage: string; message: string };
 type ProgressCallback = (event: IssueProgressEvent) => void;
@@ -80,20 +100,28 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
 type CombinedIssueResult = { issue: number; status: "created" | "needs_attention"; summary?: string; plan: string[]; reason?: string };
 
 async function readIssueFiles(fullName: string, tree: any[], issue: any) {
-  const candidates = pickFiles(tree, issue).filter((file) => file.size <= 12000).slice(0, 18);
+  const candidates = pickFiles(tree, issue).filter((file) => file.size <= 12000).slice(0, 40);
   const blobs = await Promise.allSettled(candidates.map(async (file) => {
     const blob = await githubFetch<any>("/repos/" + fullName + "/git/blobs/" + file.sha);
     if (blob.encoding !== "base64") return null;
     const content = Buffer.from(blob.content.replace(/\n/g, ""), "base64").toString("utf8");
     if (content.includes("\u0000") || content.length > 12000) return null;
-    return { path: file.path, content };
+    const { words } = issueSearchTerms(issue);
+    const lower = content.toLowerCase();
+    const contentScore = words.reduce((sum, word) => sum + (lower.includes(word) ? (word.length >= 6 ? 2 : 1) : 0), 0);
+    return { path: file.path, content, score: file.score + contentScore };
   }));
+  const ranked = blobs
+    .filter((item): item is PromiseFulfilledResult<{path:string;content:string;score:number}> => item.status === "fulfilled" && Boolean(item.value))
+    .map((item) => item.value)
+    .sort((a, b) => b.score - a.score || a.path.split("/").length - b.path.split("/").length);
   const selected: { path: string; content: string }[] = [];
   let total = 0;
-  for (const item of blobs) {
-    if (item.status !== "fulfilled" || !item.value) continue;
-    if (selected.length >= 10 || total + item.value.content.length > 45000) break;
-    selected.push(item.value); total += item.value.content.length;
+  for (const item of ranked) {
+    if (selected.length >= 10) break;
+    if (total + item.content.length > 45000) continue;
+    selected.push({ path: item.path, content: item.content });
+    total += item.content.length;
   }
   return selected;
 }
