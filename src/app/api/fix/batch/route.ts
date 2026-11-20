@@ -70,8 +70,8 @@ export async function POST(request: NextRequest) {
         };
         try {
           const results = [];
-          for (let start = 0; start < approvals.length; start += 3) {
-            const group = approvals.slice(start, start + 3);
+          for (let start = 0; start < approvals.length; start += 1) {
+            const group = approvals.slice(start, start + 1);
             const groupResults = await Promise.all(group.map(async (item: { issueNumber: number }) => {
               try {
                 const result = await createIssuePullRequest(repository, item.issueNumber, onProgress);
