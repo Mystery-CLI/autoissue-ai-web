@@ -35,6 +35,7 @@ async function proposeFixOnce(
   issue: any,
   files: { path: string; content: string }[],
   context: { repository?: string; discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[] } = {},
+  retryFeedback = "",
 ) {
   const allowed = new Map(files.map((file) => [file.path, file.content]));
   let result: any;
@@ -46,7 +47,10 @@ async function proposeFixOnce(
       messages: [
         { role: "system", content: SYSTEM },
         { role: "user", content: JSON.stringify({
-          task: "Implement this GitHub issue in the repository now. Inspect the supplied code, identify the actual cause, and return exact find/replace edits. Do not return a plan instead of code.",
+          task: retryFeedback
+            ? "This is an automatic second attempt. The previous attempt failed for the reason below. Re-read the actual supplied source files, correct the approach, and return a practical code change. Do not repeat the same invalid edit or return a plan."
+            : "Implement this GitHub issue in the repository now. Inspect the supplied code, identify the actual cause, and return exact find/replace edits. Do not return a plan instead of code.",
+          previous_attempt_feedback: retryFeedback || undefined,
           repository: context.repository || "unknown",
           issue: {
             title: issue.title,
@@ -55,7 +59,8 @@ async function proposeFixOnce(
             labels: issue.labels?.map((item: any) => item.name) || [],
             state: issue.state,
           },
-          issue_discussion: (context.discussion || []).slice(-5),
+          issue_discussion: (context.discussion || []).slice(-8),
+          issue_timeline: (context.timeline || []).slice(-8),
           repository_instructions: (context.repositoryInstructions || []).slice(0, 4).map((item) => ({
             path: item.path,
             content: item.content.slice(0, 2500),
@@ -154,17 +159,20 @@ export async function proposeFix(
   context: { repository?: string; discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[] } = {},
 ) {
   let lastError: unknown;
+  let retryFeedback = "";
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const proposal = await proposeFixOnce(issue, files, context);
+      const proposal = await proposeFixOnce(issue, files, context, retryFeedback);
       if (proposal.skip && attempt === 1) {
-        // A first-pass "skip" can be an overly cautious model response.
+        // Give the model a chance to reconsider its skip using the same real source context.
         lastError = new Error(proposal.reason || "The AI did not produce a code change.");
+        retryFeedback = "Your first response skipped the issue: " + lastError.message + ". Make a best-effort implementation from the supplied files instead of skipping if a safe code change is possible.";
         continue;
       }
       return proposal;
     } catch (error) {
       lastError = error;
+      retryFeedback = "Your previous attempt was rejected: " + (error instanceof Error ? error.message : String(error)) + ". Inspect the exact file contents again and return corrected edits that match them exactly. Do not repeat the failed output.";
     }
   }
   const message = lastError instanceof Error ? lastError.message : String(lastError || "Unknown AI error");
