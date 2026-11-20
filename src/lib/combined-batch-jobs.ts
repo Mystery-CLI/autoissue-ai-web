@@ -39,7 +39,6 @@ export async function processNextCombinedIssue(job: BatchJob) {
   };
   const results = [...(job.issue_results || [])];
   const previousResultIndex = results.findIndex((item: any) => item.issue === issueNumber);
-  const previousAttempts = Number(previousResultIndex >= 0 ? results[previousResultIndex].attempts || 0 : 0);
   const changes = [...(job.changes || [])];
   const saveIssueResult = (result: any) => {
     const existingIndex = results.findIndex((item: any) => item.issue === issueNumber);
@@ -55,24 +54,18 @@ export async function processNextCombinedIssue(job: BatchJob) {
   };
   try {
     await persistProgress(
-      previousAttempts > 0 ? "retrying" : "validating",
-      previousAttempts > 0 ? "Retrying this issue after a temporary AI/provider failure." : "Checking issue status and existing pull requests.",
+      "validating",
+      "Checking issue status and existing pull requests.",
     );
     await persistProgress(
-      previousAttempts > 0 ? "retrying" : "finding_files",
-      previousAttempts > 0 ? "Retrying this issue: searching the repository again." : "Finding the few source files relevant to this issue.",
+      "finding_files",
+      "Finding the few source files relevant to this issue.",
     );
     const prepared = await prepareCombinedIssue(job.repository, issueNumber, job.base_tree_sha, persistProgress);
     if (prepared.issueResult.status === "needs_attention") {
       const reason = prepared.issueResult.reason || "Needs attention.";
-      if (/AI could not make a practical change|could not make.*code change|did not produce.*change/i.test(reason) && previousAttempts < 1) {
-        saveIssueResult({ ...prepared.issueResult, attempts: 1, retrying: true });
-        nextIssueNumbers.push(issueNumber);
-        setProgress("retrying", "The first AI attempt did not produce a code change. AutoIssue will try this issue once more after the other selected issues.");
-      } else {
-        saveIssueResult(prepared.issueResult);
-        setProgress("needs_attention", reason);
-      }
+      saveIssueResult(prepared.issueResult);
+      setProgress("needs_attention", reason);
     } else {
       const conflict = prepared.changes.find((change: any) => {
         const previous = changes.find((item: any) => item.path === change.path);
@@ -90,19 +83,8 @@ export async function processNextCombinedIssue(job: BatchJob) {
     }
   } catch (error) {
     const reason = error instanceof Error ? error.message : "This issue could not be processed.";
-    const temporaryProviderFailure = /timeout|timed out|abort|rate.?limit|\\b429\\b|\\b502\\b|\\b503\\b|\\b504\\b|temporarily unavailable|overloaded|connection|network|fetch failed|AI provider|AI did not|model response|usable code change|code edits|actual code change|invalid file change/i.test(reason);
-    if (temporaryProviderFailure && previousAttempts < 1) {
-      // Give the other selected issues their turn first, then retry this issue
-      // once. The existing result row is replaced by the retry result later.
-      saveIssueResult({ issue: issueNumber, status: "needs_attention", plan: [], reason, attempts: 1, retrying: true });
-      nextIssueNumbers.push(issueNumber);
-      setProgress("retrying", "Temporary AI/provider failure. AutoIssue will finish the other selected issues, then try this issue once more.");
-    } else {
-      saveIssueResult({ issue: issueNumber, status: "needs_attention", plan: [], reason, attempts: previousAttempts + 1 });
-      setProgress("needs_attention", previousAttempts > 0
-        ? "The automatic retry also failed: " + reason
-        : reason);
-    }
+    saveIssueResult({ issue: issueNumber, status: "needs_attention", plan: [], reason });
+    setProgress("needs_attention", reason);
   }
   const nextIndex = index + 1;
   const status = nextIndex >= nextIssueNumbers.length ? "finalizing" : "running";
