@@ -7,7 +7,7 @@ import { startCombinedJob } from "@/lib/combined-batch-jobs";
 import { batchJobsTable } from "@/lib/tables";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 180;
 
 export async function GET(request: NextRequest) {
   const session = await getSession();
