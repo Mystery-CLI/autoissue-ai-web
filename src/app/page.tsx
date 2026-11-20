@@ -93,9 +93,14 @@ export default function Home() {
       job=data.job;
       syncProgress(job.progress);
       if(job.status==="completed") break;
-      if(job.status==="failed") throw new Error(job.error||"The combined batch workflow failed.");
-      setNotice("Processed "+job.current_index+" of "+job.issue_numbers.length+" issues for "+repository+". The combined PR will be created when all issues finish…");
-      await new Promise(resolve=>setTimeout(resolve,2000));
+      if(job.status==="failed") throw new Error(job.error||"The combined batch failed.");
+      if(job.status==="running" || job.status==="finalizing") {
+        const stepResponse=await fetch("/api/fix/batch/step",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId})});
+        const stepped=await readApiResponse(stepResponse);
+        if(stepped.job?.progress) syncProgress(stepped.job.progress);
+      }
+      setNotice("Processed "+(job.current_index||0)+" of "+job.issue_numbers.length+" issues for "+repository+". The combined PR will be created when all issues finish…");
+      await new Promise(resolve=>setTimeout(resolve,500));
     }
     const result=job.result||{};
     if(result.status==="created") {
