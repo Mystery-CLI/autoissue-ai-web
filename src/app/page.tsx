@@ -11,11 +11,11 @@ type IssueProgress = { repository:string; issue:number; stage:string; message:st
 type ProgressEvent = { issue:number; stage:string; message:string };
 
 function stagePercent(stage:string) {
-  const values:Record<string,number> = { queued:5, validating:15, finding_files:35, writing_fix:65, ready_for_pr:82, saving_changes:90, creating_pr:95, completed:100, needs_attention:80 };
+  const values:Record<string,number> = { queued:5, validating:15, finding_files:35, writing_fix:65, ready_for_pr:82, saving_changes:90, creating_pr:95, completed:100, needs_attention:80, provider_limit:80 };
   return values[stage] ?? 12;
 }
 function stageLabel(stage:string) {
-  const labels:Record<string,string> = { queued:"Queued", validating:"Checking issue", finding_files:"Finding relevant files", writing_fix:"Writing the fix", ready_for_pr:"Fix prepared", saving_changes:"Saving changes", creating_pr:"Creating pull request", completed:"Solved · PR created", needs_attention:"Fix attempt exhausted · review needed" };
+  const labels:Record<string,string> = { queued:"Queued", validating:"Checking issue", finding_files:"Finding relevant files", writing_fix:"Writing the fix", ready_for_pr:"Fix prepared", saving_changes:"Saving changes", creating_pr:"Creating pull request", completed:"Solved · PR created", needs_attention:"Fix attempt exhausted · review needed", provider_limit:"AI provider limit reached" };
   return labels[stage] || stage;
 }
 
@@ -231,11 +231,11 @@ export default function Home() {
       {progress.length>0&&<section style={{marginTop:24}}>
         <div className="sectionhead"><div><div className="eyebrow">Live execution</div><h2 style={{marginTop:6}}>Issue progress</h2></div><span className="pill">{progress.filter(item=>item.stage==="completed").length} of {progress.length} solved</span></div>
         <div className="repo-card">{progress.map(item=>{
-          const terminal=item.stage==="completed"||item.stage==="needs_attention";
+          const terminal=item.stage==="completed"||item.stage==="needs_attention"||item.stage==="provider_limit";
           const percent=stagePercent(item.stage);
           return <div className="issue" key={item.repository+"#"+item.issue} style={{display:"block"}}>
             <div style={{display:"flex",justifyContent:"space-between",gap:12,alignItems:"center",flexWrap:"wrap"}}>
-              <div><div className="issue-title">{item.repository} · #{item.issue}</div><div className={"status "+(item.stage==="completed"?"good":item.stage==="needs_attention"?"warn":"")}>{stageLabel(item.stage)}</div></div>
+              <div><div className="issue-title">{item.repository} · #{item.issue}</div><div className={"status "+(item.stage==="completed"?"good":item.stage==="needs_attention"||item.stage==="provider_limit"?"warn":"")}>{stageLabel(item.stage)}</div></div>
               <span className="repo-meta">{percent}%</span>
             </div>
             <div style={{height:7,background:"var(--border)",borderRadius:99,overflow:"hidden",marginTop:10}}><div style={{height:"100%",width:percent+"%",background:item.stage==="needs_attention"?"#d97706":"var(--accent)",borderRadius:99,transition:"width .25s ease"}}/></div>

@@ -51,6 +51,7 @@ export async function processNextCombinedIssue(job: BatchJob) {
       .eq("id", job.id).eq("github_id", job.github_id).eq("current_index", index).eq("status", "running");
     if (error) throw new Error("Could not save live issue progress: " + error.message);
   };
+  let nextIndex = index + 1;
   try {
     await persistProgress(
       "validating",
@@ -82,10 +83,22 @@ export async function processNextCombinedIssue(job: BatchJob) {
     }
   } catch (error) {
     const reason = error instanceof Error ? error.message : "This issue could not be processed.";
-    saveIssueResult({ issue: issueNumber, status: "needs_attention", plan: [], reason });
-    setProgress("needs_attention", reason);
+    const quotaExhausted = /free-models-per-day|daily free-model quota|429.*rate.?limit|rate.?limit.*429/i.test(reason);
+    if (quotaExhausted) {
+      const stopReason = reason;
+      for (const remainingIssue of job.issue_numbers.slice(index)) {
+        saveIssueResult({ issue: remainingIssue, status: "needs_attention", plan: [], reason: stopReason });
+        const existingIndex = progress.findIndex((item: any) => item.issue === remainingIssue);
+        const blocked = { issue: remainingIssue, stage: "provider_limit", message: stopReason };
+        if (existingIndex >= 0) progress[existingIndex] = blocked;
+        else progress.push(blocked);
+      }
+      nextIndex = nextIssueNumbers.length;
+    } else {
+      saveIssueResult({ issue: issueNumber, status: "needs_attention", plan: [], reason });
+      setProgress("needs_attention", reason);
+    }
   }
-  const nextIndex = index + 1;
   const status = nextIndex >= nextIssueNumbers.length ? "finalizing" : "running";
   const { data, error } = await db.from(batchJobsTable()).update({
     issue_numbers: nextIssueNumbers, current_index: nextIndex, issue_results: results, changes, progress, status, updated_at: new Date().toISOString(),
