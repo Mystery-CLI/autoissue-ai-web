@@ -34,12 +34,18 @@ export async function processNextCombinedIssue(job: BatchJob) {
   const setProgress = (stage: string, message: string) => {
     progress[index] = { issue: issueNumber, stage, message };
   };
-  setProgress("validating", "Checking issue status and existing pull requests.");
   const results = [...(job.issue_results || [])];
   const changes = [...(job.changes || [])];
+  const persistProgress = async (stage: string, message: string) => {
+    setProgress(stage, message);
+    const { error } = await db.from(batchJobsTable()).update({ progress, updated_at: new Date().toISOString() })
+      .eq("id", job.id).eq("github_id", job.github_id).eq("current_index", index).eq("status", "running");
+    if (error) throw new Error("Could not save live issue progress: " + error.message);
+  };
   try {
-    setProgress("finding_files", "Finding the few source files relevant to this issue.");
-    const prepared = await prepareCombinedIssue(job.repository, issueNumber, job.base_tree_sha);
+    await persistProgress("validating", "Checking issue status and existing pull requests.");
+    await persistProgress("finding_files", "Finding the few source files relevant to this issue.");
+    const prepared = await prepareCombinedIssue(job.repository, issueNumber, job.base_tree_sha, persistProgress);
     if (prepared.issueResult.status === "needs_attention") {
       results.push(prepared.issueResult);
       setProgress("needs_attention", prepared.issueResult.reason || "Needs attention.");
