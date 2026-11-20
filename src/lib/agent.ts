@@ -8,7 +8,7 @@ const SYSTEM = [
   "The repository_files array is the complete allowlist. Every change.path MUST exactly equal one of its path values, including case. You may not edit a file merely because its path appears in the issue text or repository tree. If the supplied files are insufficient, return skip=true with a concrete reason.",
   "Return JSON only: { skip, reason, summary, plan, changes }. plan is optional and should contain at most 3 short steps. changes must contain complete updated contents for existing supplied files only, maximum 5 files. If a safe useful fix can be made, make it even if it is not perfect. Set skip=true only when there is a concrete blocker or safety issue, not because the issue is broad or complex. Keep the fix small."
 ].join(" ");
-const client = () => new OpenAI({ apiKey: env("OPENROUTER_API_KEY"), baseURL: process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1" });
+const client = () => new OpenAI({ apiKey: env("OPENROUTER_API_KEY"), baseURL: process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1", timeout: 45_000, maxRetries: 0 });
 // Shared shape for model-proposed file updates.
 export type ProposedChange = { path: string; content: string };
 
@@ -16,6 +16,7 @@ export async function proposeFix(issue: any, files: { path: string; content: str
   const allowed = new Map(files.map((file) => [file.path, file.content]));
   let validationFeedback = "";
   let lastError = "The model did not return a valid file change proposal.";
+  const signal = AbortSignal.timeout(45_000);
   for (let attempt = 0; attempt < 2; attempt++) {
     const result = await client().chat.completions.create({
       model: process.env.OPENROUTER_MODEL || "openrouter/free",
@@ -35,7 +36,7 @@ export async function proposeFix(issue: any, files: { path: string; content: str
           repository_files: files.map((file) => ({ path: file.path, content: file.content })),
         }) },
       ],
-    });
+    }, { signal });
     const raw = result.choices[0]?.message?.content || "";
     try {
       const parsed = JSON.parse(raw);
