@@ -37,7 +37,6 @@ async function proposeFixOnce(
   issue: any,
   files: { path: string; content: string }[],
   context: { repository?: string; discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[] } = {},
-  retryFeedback = "",
 ) {
   const allowed = new Map(files.map((file) => [file.path, file.content]));
   let result: any;
