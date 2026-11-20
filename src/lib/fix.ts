@@ -172,7 +172,7 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
   progress("saving_changes", "Saving the proposed code changes to a new branch.");
   const published = await publishIssueChanges({
     fullName, repo, base, baseSha: ref.object.sha, baseTreeSha: commit.tree.sha,
-    branch, title: `Fix #${issueNumber}: ${issue.title}`.slice(0, 250), body, changes, issueNumbers: [issueNumber],
+    branch, title: `Fix #${issueNumber}: ${issue.title}`.slice(0, 100), body, changes, issueNumbers: [issueNumber],
   });
   progress("completed", "Pull request created successfully.");
   return { status: "created", ...published, summary, changedFiles: changes.map((change) => change.path) };
@@ -329,12 +329,12 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
     issueContext: issues.map((issue) => `#${issue.number}: ${issue.title}`).join("; "),
     changedFiles: changes.map((change) => change.path),
     coverage: report,
-    closingDirectives: closes + "\\n\\n---\\n**Created by AutoIssue AI after your explicit approval.**",
+    closingDirectives: closes + "\n\n---\n**Created by AutoIssue AI after your explicit approval.**",
   });
   for (const item of completed) progress(item.issue, "saving_changes", "Saving the completed fixes to a new branch.");
   const published = await publishIssueChanges({
     fullName, repo, base, baseSha: ref.object.sha, baseTreeSha: commit.tree.sha, branch,
-    title: "Fix " + completed.length + " of " + issues.length + " selected issue(s): " + issues.map((issue) => "#" + issue.number).join(", "),
+    title: "Fix selected issues: " + issues.slice(0, 4).map((issue) => "#" + issue.number).join(", ") + (issues.length > 4 ? " +" + (issues.length - 4) + " more" : ""),
     body, changes, issueNumbers: completed.map((item) => item.issue),
   });
   for (const item of completed) progress(item.issue, "completed", "Included in the combined pull request.");
@@ -401,7 +401,7 @@ export async function publishPreparedCombinedBatch(args: {
     issueContext: issues.map((issue) => `#${issue.number}: ${issue.title}`).join("; "),
     changedFiles: changes.map((change) => change.path),
     coverage: report,
-    closingDirectives: closes + "\\n\\n---\\n**Created by AutoIssue AI after your explicit approval.**",
+    closingDirectives: closes + "\n\n---\n**Created by AutoIssue AI after your explicit approval.**",
   });
   const existingPulls = await githubFetch<any[]>("/repos/" + fullName + "/pulls?state=all&per_page=100");
   const existing = existingPulls.find((pr) => pr.head?.ref === branch && pr.base?.ref === base);
@@ -409,7 +409,7 @@ export async function publishPreparedCombinedBatch(args: {
     headRepository: existing.head?.repo?.full_name || fullName, usedFork: existing.head?.repo?.full_name?.toLowerCase() !== fullName.toLowerCase(),
     includedIssues: completed.map((item) => item.issue), needsAttention: needsAttention.map((item) => ({ issue: item.issue, reason: item.reason, plan: item.plan })), issueResults };
   const published = await publishIssueChanges({ fullName, repo, base, baseSha, baseTreeSha, branch,
-    title: "Fix " + completed.length + " of " + issueNumbers.length + " selected issue(s): " + issueNumbers.map((n) => "#" + n).join(", "),
+    title: "Fix selected issues: " + issueNumbers.slice(0, 4).map((n) => "#" + n).join(", ") + (issueNumbers.length > 4 ? " +" + (issueNumbers.length - 4) + " more" : ""),
     body, changes: finalChanges, issueNumbers: completed.map((item) => item.issue) });
   return { status: "created", ...published, includedIssues: completed.map((item) => item.issue),
     needsAttention: needsAttention.map((item) => ({ issue: item.issue, reason: item.reason, plan: item.plan })), issueResults };
