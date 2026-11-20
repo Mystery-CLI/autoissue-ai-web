@@ -69,10 +69,7 @@ export async function POST(request: NextRequest) {
           emit({ type: "progress", progress });
         };
         try {
-          if (mode === "combined") {
-            throw new Error("Combined jobs must be started through the durable job endpoint.");
-          } else {
-            const results = [];
+          const results = [];
             for (let start = 0; start < approvals.length; start += 3) {
               const group = approvals.slice(start, start + 3);
               const groupResults = await Promise.all(group.map(async (item: { issueNumber: number }) => {
@@ -90,8 +87,7 @@ export async function POST(request: NextRequest) {
               }));
               results.push(...groupResults);
             }
-            emit({ type: "result", result: { mode, results } });
-          }
+          emit({ type: "result", result: { mode, results } });
         } catch (error) {
           const message = error instanceof Error ? error.message : "Batch fix failed.";
           for (const item of approvals) {
