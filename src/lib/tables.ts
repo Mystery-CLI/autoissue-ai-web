@@ -1,5 +1,3 @@
-import { env } from "@/lib/env";
-
 // Each deployment can point at its own token and job tables while sharing
 // one Supabase project. Defaults preserve the existing Vercel table names.
 function tableName(variable: string, fallback: string): string {
