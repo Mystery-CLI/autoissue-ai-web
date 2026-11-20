@@ -85,13 +85,6 @@ const SYSTEM = [
   "Make a practical best-effort implementation immediately. Do not skip merely because the issue is ambiguous or the solution is imperfect. Prefer returning at least one usable code edit over explaining limitations. Return up to 16 edits across up to 8 files. No long plan."
 ].join(" ");
 
-const client = () => new OpenAI({
-  apiKey: env("OPENROUTER_API_KEY"),
-  baseURL: process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1",
-  timeout: 45_000,
-  maxRetries: 0,
-});
-
 export type ProposedChange = { path: string; content: string };
 
 function parseModelJson(raw: string) {
