@@ -3,7 +3,7 @@ import { getSession } from "@/lib/session";
 import { verifyIssueApproval } from "@/lib/approval";
 import { createIssuePullRequest } from "@/lib/fix";
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 180;
 
 export async function POST(request: NextRequest) {
   try {

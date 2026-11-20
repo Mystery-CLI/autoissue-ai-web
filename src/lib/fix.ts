@@ -13,6 +13,36 @@ function issueSearchTerms(issue: any) {
   const stop = new Set(["the", "and", "for", "that", "this", "with", "from", "when", "should", "does", "have", "into", "after", "before", "issue", "bug"]);
   return { text, words: [...new Set(words.filter((word) => !stop.has(word)))] };
 }
+
+async function searchCodeCandidates(fullName: string, issue: any) {
+  const { words } = issueSearchTerms(issue);
+  const terms = words.filter((word) => word.length >= 4 && /^[a-z0-9_]+$/i.test(word)).slice(0, 3);
+  if (!terms.length) return [];
+  // Search terms independently: GitHub's code-search AND behavior can return
+  // zero results when an issue contains several related but non-co-located words.
+  const searches = await Promise.allSettled(terms.map(async (term) => {
+    const query = "repo:" + fullName + " " + term;
+    const response = await githubFetch<any>("/search/code?q=" + encodeURIComponent(query) + "&per_page=30");
+    return response.items || [];
+  }));
+  const matches = new Map<string, any>();
+  for (const search of searches) {
+    if (search.status !== "fulfilled") continue;
+    for (const item of search.value) {
+      if (typeof item.path !== "string" || typeof item.sha !== "string" || !validPath(item.path)) continue;
+      const previous = matches.get(item.path);
+      matches.set(item.path, {
+        path: item.path,
+        sha: item.sha,
+        size: Number(item.size || previous?.size || 24000),
+        type: "blob",
+        score: (previous?.score || 0) + 50,
+      });
+    }
+  }
+  return [...matches.values()];
+}
+
 function pickFiles(tree: any[], issue: any) {
   const { text, words } = issueSearchTerms(issue);
   const frontendIntent = /\b(react|frontend|front-end|component|route|routing|unmount|hook|state|search|filter|ui|page)\b/i.test(text);
@@ -31,7 +61,7 @@ function pickFiles(tree: any[], issue: any) {
     if (/\.(test|spec)\.[^.]+$|_test\.[^.]+$/i.test(path)) score -= 100;
     if (/^(docs|documentation)\//i.test(path)) score -= 2;
     return { ...f, score };
-  }).sort((a, b) => b.score - a.score || a.path.split("/").length - b.path.split("/").length).slice(0, 40);
+  }).sort((a, b) => b.score - a.score || a.path.split("/").length - b.path.split("/").length).slice(0, 20);
 }
 type IssueProgressEvent = { issue: number; stage: string; message: string };
 type ProgressCallback = (event: IssueProgressEvent) => void;
@@ -71,11 +101,13 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
   const commit = await githubFetch<any>(`/repos/${fullName}/git/commits/${ref.object.sha}`);
   const tree = await githubFetch<any>(`/repos/${fullName}/git/trees/${commit.tree.sha}?recursive=1`);
   if (tree.truncated) throw new Error("Repository tree is too large to safely scan in one pass. Narrow the repository or try a smaller project.");
-  const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
-  const contents = await readIssueFiles(fullName, tree.tree || [], issue);
+  const [instructions, contents] = await Promise.all([
+    loadRepositoryInstructions(fullName, tree.tree || []),
+    readIssueFiles(fullName, tree.tree || [], issue),
+  ]);
   if (!contents.length) throw new Error("No suitable source files could be read. AutoIssue will not guess a fix.");
-  progress("writing_fix", "Making a quick best-effort code change. It does not need to be perfect; the pull request is for your review.");
-  const proposal = await proposeFix(issue, contents, { discussion: discussion.comments, timeline: discussion.timeline, repositoryInstructions: instructions });
+  progress("writing_fix", "Generating a best-effort code change with the fixed coding model (one short attempt).");
+  const proposal = await proposeFix(issue, contents, { repository: fullName, discussion: discussion.comments, timeline: discussion.timeline, repositoryInstructions: instructions });
   if (proposal.skip) {
     const reason = proposal.reason || "The issue needs human review after the repository-wide salvage attempt.";
     progress("needs_attention", reason);
@@ -85,7 +117,7 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
   const changes = proposal.changes;
   for (const change of changes) {
     if (!validPath(change.path) || !allowed.has(change.path)) throw new Error(`The proposed change targets an unapproved or unseen file: ${change.path}`);
-    if (typeof change.content !== "string" || change.content.length > 40000 || change.content.includes("\u0000")) throw new Error(`Invalid proposed file content: ${change.path}`);
+    if (typeof change.content !== "string" || change.content.length > 80000 || change.content.includes("\u0000")) throw new Error(`Invalid proposed file content: ${change.path}`);
     if (change.content === allowed.get(change.path)) throw new Error(`No actual change was proposed for ${change.path}.`);
   }
   const summary = cleanAiText(proposal.summary, `Implemented a fix for issue #${issueNumber}.`);
@@ -107,7 +139,20 @@ async function readIssueFiles(fullName: string, tree: any[], issue: any) {
   const issueText = `${issue.title || ""}\n${issue.body || ""}`;
   const namedPaths = [...issueText.matchAll(/(?:^|\n)\s*(?:file|path)\s*:\s*[`"']?([^\n`"']+)[`"']?/gi)]
     .map((match) => match[1].trim().replace(/\\/g, "/").replace(/^\.\//, ""));
-  const rankedCandidates = pickFiles(tree, issue).map((file) => {
+  const codeMatches = await searchCodeCandidates(fullName, issue);
+  const candidateMap = new Map<string, any>();
+  for (const file of pickFiles(tree, issue)) candidateMap.set(file.path, file);
+  for (const match of codeMatches) {
+    const existing = candidateMap.get(match.path);
+    candidateMap.set(match.path, {
+      ...(existing || match),
+      ...(!existing ? match : {}),
+      score: (existing?.score || 0) + 50,
+      sha: match.sha,
+      size: match.size || existing?.size || 24000,
+    });
+  }
+  const rankedCandidates = [...candidateMap.values()].map((file) => {
     const normalizedFile = file.path.toLowerCase();
     const namedMatch = namedPaths.some((named) => {
       const normalizedNamed = named.toLowerCase();
@@ -118,14 +163,14 @@ async function readIssueFiles(fullName: string, tree: any[], issue: any) {
     });
     return { ...file, score: file.score + (namedMatch ? 1000 : 0) };
   }).sort((left, right) => right.score - left.score);
-  // Explicitly named source files are authoritative candidates. Allow larger
-  // components; the aggregate context budget still bounds model input.
-  const candidates = rankedCandidates.filter((file) => file.size <= 24000).slice(0, 40);
+  // GitHub's own code search finds actual symbol/text matches; tree ranking
+  // remains the fallback for repositories where code search is unavailable.
+  const candidates = rankedCandidates.filter((file) => file.size <= 30000).slice(0, 20);
   const blobs = await Promise.allSettled(candidates.map(async (file) => {
     const blob = await githubFetch<any>("/repos/" + fullName + "/git/blobs/" + file.sha);
     if (blob.encoding !== "base64") return null;
     const content = Buffer.from(blob.content.replace(/\n/g, ""), "base64").toString("utf8");
-    if (content.includes("\u0000") || content.length > 24000) return null;
+    if (content.includes("\u0000") || content.length > 30000) return null;
     const { words } = issueSearchTerms(issue);
     const lower = content.toLowerCase();
     const contentScore = words.reduce((sum, word) => sum + (lower.includes(word) ? (word.length >= 6 ? 2 : 1) : 0), 0);
@@ -141,7 +186,7 @@ async function readIssueFiles(fullName: string, tree: any[], issue: any) {
     // Include a wider cross-repository slice so the model can locate the real
     // owner when an issue points at an outdated or incorrect component.
     if (selected.length >= 8) break;
-    if (total + item.content.length > 32000) continue;
+    if (total + item.content.length > 36000) continue;
     selected.push({ path: item.path, content: item.content });
     total += item.content.length;
   }
@@ -184,8 +229,8 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
       const files = await readIssueFiles(fullName, tree.tree || [], issue);
       if (!files.length) throw new Error("No suitable source files could be read from the repository.");
       const discussion = discussions[index];
-      progress(issue.number, "writing_fix", "The AI is attempting a focused fix, including an alternate implementation if the issue's file reference is stale.");
-      const proposal = await proposeFix(issue, files, { discussion: discussion?.comments || [], timeline: discussion?.timeline || [], repositoryInstructions: instructions });
+      progress(issue.number, "writing_fix", "The AI is attempting a focused fix. If its first attempt fails, AutoIssue automatically retries this issue once; other issues continue independently.");
+      const proposal = await proposeFix(issue, files, { repository: fullName, discussion: discussion?.comments || [], timeline: discussion?.timeline || [], repositoryInstructions: instructions });
       return { issue, files, proposal };
     }));
     for (let i = 0; i < batchResults.length; i++) {
@@ -208,7 +253,7 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
       let conflict = "";
       for (const change of proposal.changes) {
         if (!validPath(change.path) || !allowed.has(change.path)) { conflict = "The proposal targeted an unapproved or unseen file: " + change.path; break; }
-        if (typeof change.content !== "string" || change.content.length > 40000 || change.content.includes("\u0000") || change.content === allowed.get(change.path)) { conflict = "The proposal contained invalid or unchanged content for " + change.path + "."; break; }
+        if (typeof change.content !== "string" || change.content.length > 80000 || change.content.includes("\u0000") || change.content === allowed.get(change.path)) { conflict = "The proposal contained invalid or unchanged content for " + change.path + "."; break; }
         const existing = combined.get(change.path);
         if (existing && existing.content !== change.content) { conflict = "Its proposed edit conflicts with issue #" + existing.issue + " in " + change.path + "."; break; }
         staged.set(change.path, change.content);
@@ -258,14 +303,14 @@ export async function prepareCombinedIssue(fullName: string, issueNumber: number
   const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
   const files = await readIssueFiles(fullName, tree.tree || [], issue);
   if (!files.length) throw new Error("No suitable source files could be read from the repository.");
-  await onProgress?.("writing_fix", "Attempting a focused fix across the repository context, including alternate files. The model request has a 25-second overall limit.");
-  const proposal = await proposeFix(issue, files, { discussion: discussion.comments || [], timeline: discussion.timeline || [], repositoryInstructions: instructions });
+  await onProgress?.("writing_fix", "Generating a best-effort code change with the fixed coding model (one short attempt).");
+  const proposal = await proposeFix(issue, files, { repository: fullName, discussion: discussion.comments || [], timeline: discussion.timeline || [], repositoryInstructions: instructions });
   if (proposal.skip) return { issueResult: { issue: issueNumber, status: "needs_attention" as const, plan: proposal.plan || [], reason: proposal.reason || "The issue needs human review." }, changes: [] as {path:string;content:string;issue:number}[] };
   const allowed = new Map(files.map((file) => [file.path, file.content]));
   const staged = new Map<string, string>();
   for (const change of proposal.changes || []) {
     if (!validPath(change.path) || !allowed.has(change.path)) throw new Error("The proposal targeted an unapproved or unseen file: " + change.path);
-    if (typeof change.content !== "string" || change.content.length > 40000 || change.content.includes("\u0000") || change.content === allowed.get(change.path)) {
+    if (typeof change.content !== "string" || change.content.length > 80000 || change.content.includes("\u0000") || change.content === allowed.get(change.path)) {
       throw new Error("The proposal contained invalid or unchanged content for " + change.path + ".");
     }
     staged.set(change.path, change.content);
@@ -282,6 +327,7 @@ export async function publishPreparedCombinedBatch(args: {
   issueResults: CombinedIssueResult[]; changes: {path:string;content:string;issue:number}[];
 }) {
   const { fullName, issueNumbers, base, baseSha, baseTreeSha, jobId, issueResults, changes } = args;
+  const selectedIssueNumbers = [...new Set(issueNumbers)];
   const completed = issueResults.filter((item) => item.status === "created");
   const needsAttention = issueResults.filter((item) => item.status === "needs_attention");
   if (!changes.length) return { status: "needs_attention", reason: "No selected issue produced a safe file change.", issueResults, includedIssues: [] };
