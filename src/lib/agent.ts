@@ -109,7 +109,9 @@ async function createAICompletion(request: Omit<ChatCompletionCreateParamsNonStr
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         failures.push(provider.name + ": " + message);
-        if (!isRetryableProviderError(error)) break;
+        if (!isRetryableProviderError(error)) {
+          throw new Error(provider.name + " rejected the AI request. " + message);
+        }
 
         const candidate = error as { status?: number };
         const status = Number(candidate?.status);
