@@ -267,8 +267,8 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
 
   // Bounded parallelism reduces latency without flooding the free model provider.
   // Every selected issue receives a result, even when its model call fails.
-  for (let start = 0; start < orderedIssues.length; start += 3) {
-    const batch = orderedIssues.slice(start, start + 3);
+  for (let start = 0; start < orderedIssues.length; start += 1) {
+    const batch = orderedIssues.slice(start, start + 1);
     const batchResults = await Promise.allSettled(batch.map(async (issue) => {
       progress(issue.number, "finding_files", "Searching repository files for the actual owner of the requested behavior.");
       const index = issues.findIndex((item) => item.number === issue.number);
