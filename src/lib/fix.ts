@@ -74,7 +74,7 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
   const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
   const contents = await readIssueFiles(fullName, tree.tree || [], issue);
   if (!contents.length) throw new Error("No suitable source files could be read. AutoIssue will not guess a fix.");
-  progress("writing_fix", "Attempting a focused fix using the repository-wide context and alternate implementation paths.");
+  progress("writing_fix", "Making a quick best-effort code change. It does not need to be perfect; the pull request is for your review.");
   const proposal = await proposeFix(issue, contents, { discussion: discussion.comments, timeline: discussion.timeline, repositoryInstructions: instructions });
   if (proposal.skip) {
     const reason = proposal.reason || "The issue needs human review after the repository-wide salvage attempt.";
@@ -140,8 +140,8 @@ async function readIssueFiles(fullName: string, tree: any[], issue: any) {
   for (const item of ranked) {
     // Include a wider cross-repository slice so the model can locate the real
     // owner when an issue points at an outdated or incorrect component.
-    if (selected.length >= 12) break;
-    if (total + item.content.length > 55000) continue;
+    if (selected.length >= 8) break;
+    if (total + item.content.length > 32000) continue;
     selected.push({ path: item.path, content: item.content });
     total += item.content.length;
   }
@@ -258,7 +258,7 @@ export async function prepareCombinedIssue(fullName: string, issueNumber: number
   const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
   const files = await readIssueFiles(fullName, tree.tree || [], issue);
   if (!files.length) throw new Error("No suitable source files could be read from the repository.");
-  await onProgress?.("writing_fix", "Attempting a focused fix across the repository context, including alternate files. The model request has a 45-second overall limit.");
+  await onProgress?.("writing_fix", "Attempting a focused fix across the repository context, including alternate files. The model request has a 25-second overall limit.");
   const proposal = await proposeFix(issue, files, { discussion: discussion.comments || [], timeline: discussion.timeline || [], repositoryInstructions: instructions });
   if (proposal.skip) return { issueResult: { issue: issueNumber, status: "needs_attention" as const, plan: proposal.plan || [], reason: proposal.reason || "The issue needs human review." }, changes: [] as {path:string;content:string;issue:number}[] };
   const allowed = new Map(files.map((file) => [file.path, file.content]));
