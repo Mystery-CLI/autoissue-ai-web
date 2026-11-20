@@ -16,25 +16,31 @@ function issueSearchTerms(issue: any) {
 
 async function searchCodeCandidates(fullName: string, issue: any) {
   const { words } = issueSearchTerms(issue);
-  const terms = words.filter((word) => word.length >= 4 && /^[a-z0-9_]+$/i.test(word)).slice(0, 4);
+  const terms = words.filter((word) => word.length >= 4 && /^[a-z0-9_]+$/i.test(word)).slice(0, 5);
   if (!terms.length) return [];
-  const query = "repo:" + fullName + " " + terms.join(" ");
-  try {
+  // Search terms independently: GitHub's code-search AND behavior can return
+  // zero results when an issue contains several related but non-co-located words.
+  const searches = await Promise.allSettled(terms.map(async (term) => {
+    const query = "repo:" + fullName + " " + term;
     const response = await githubFetch<any>("/search/code?q=" + encodeURIComponent(query) + "&per_page=30");
-    return (response.items || [])
-      .filter((item: any) => typeof item.path === "string" && typeof item.sha === "string" && validPath(item.path))
-      .map((item: any) => ({
+    return response.items || [];
+  }));
+  const matches = new Map<string, any>();
+  for (const search of searches) {
+    if (search.status !== "fulfilled") continue;
+    for (const item of search.value) {
+      if (typeof item.path !== "string" || typeof item.sha !== "string" || !validPath(item.path)) continue;
+      const previous = matches.get(item.path);
+      matches.set(item.path, {
         path: item.path,
         sha: item.sha,
-        size: Number(item.size || 24000),
+        size: Number(item.size || previous?.size || 24000),
         type: "blob",
-        score: 50,
-      }));
-  } catch {
-    // Code search can be unavailable for some OAuth installations. The
-    // repository-tree search below remains a complete fallback.
-    return [];
+        score: (previous?.score || 0) + 50,
+      });
+    }
   }
+  return [...matches.values()];
 }
 
 function pickFiles(tree: any[], issue: any) {
@@ -157,7 +163,7 @@ async function readIssueFiles(fullName: string, tree: any[], issue: any) {
   }).sort((left, right) => right.score - left.score);
   // GitHub's own code search finds actual symbol/text matches; tree ranking
   // remains the fallback for repositories where code search is unavailable.
-  const candidates = rankedCandidates.filter((file) => file.size <= 30000).slice(0, 32);
+  const candidates = rankedCandidates.filter((file) => file.size <= 30000).slice(0, 48);
   const blobs = await Promise.allSettled(candidates.map(async (file) => {
     const blob = await githubFetch<any>("/repos/" + fullName + "/git/blobs/" + file.sha);
     if (blob.encoding !== "base64") return null;
@@ -177,8 +183,8 @@ async function readIssueFiles(fullName: string, tree: any[], issue: any) {
   for (const item of ranked) {
     // Include a wider cross-repository slice so the model can locate the real
     // owner when an issue points at an outdated or incorrect component.
-    if (selected.length >= 12) break;
-    if (total + item.content.length > 52000) continue;
+    if (selected.length >= 16) break;
+    if (total + item.content.length > 64000) continue;
     selected.push({ path: item.path, content: item.content });
     total += item.content.length;
   }
