@@ -398,7 +398,7 @@ export async function publishPreparedCombinedBatch(args: {
     : "- [ ] #" + item.issue + ": NEEDS ATTENTION — " + (item.reason || "Blocked") + "\n  - Tasks: " + (item.plan.join("; ") || "Further investigation required")).join("\n");
   const body = buildPullRequestBody({
     overview: completed.map((item) => item.summary || `Implemented issue #${item.issue}`).join("; "),
-    issueContext: issues.map((issue) => `#${issue.number}: ${issue.title}`).join("; "),
+    issueContext: issueResults.map((item) => `#${item.issue}: ${item.summary || item.reason || "Selected issue"}`).join("; "),
     changedFiles: changes.map((change) => change.path),
     coverage: report,
     closingDirectives: closes + "\n\n---\n**Created by AutoIssue AI after your explicit approval.**",
