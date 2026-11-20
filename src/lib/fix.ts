@@ -18,7 +18,7 @@ async function searchCodeCandidates(fullName: string, issue: any) {
   const { words } = issueSearchTerms(issue);
   const terms = words.filter((word) => word.length >= 4 && /^[a-z0-9_]+$/i.test(word)).slice(0, 4);
   if (!terms.length) return [];
-  const query = \`repo:\${fullName} \${terms.join(" ")}\`;
+  const query = "repo:" + fullName + " " + terms.join(" ");
   try {
     const response = await githubFetch<any>("/search/code?q=" + encodeURIComponent(query) + "&per_page=30");
     return (response.items || [])
