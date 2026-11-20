@@ -64,8 +64,15 @@ export async function processNextCombinedIssue(job: BatchJob) {
     );
     const prepared = await prepareCombinedIssue(job.repository, issueNumber, job.base_tree_sha, persistProgress);
     if (prepared.issueResult.status === "needs_attention") {
-      saveIssueResult(prepared.issueResult);
-      setProgress("needs_attention", prepared.issueResult.reason || "Needs attention.");
+      const reason = prepared.issueResult.reason || "Needs attention.";
+      if (/AI could not make a practical change|could not make.*code change|did not produce.*change/i.test(reason) && previousAttempts < 1) {
+        saveIssueResult({ ...prepared.issueResult, attempts: 1, retrying: true });
+        nextIssueNumbers.push(issueNumber);
+        setProgress("retrying", "The first AI attempt did not produce a code change. AutoIssue will try this issue once more after the other selected issues.");
+      } else {
+        saveIssueResult(prepared.issueResult);
+        setProgress("needs_attention", reason);
+      }
     } else {
       const conflict = prepared.changes.find((change: any) => {
         const previous = changes.find((item: any) => item.path === change.path);
@@ -83,7 +90,7 @@ export async function processNextCombinedIssue(job: BatchJob) {
     }
   } catch (error) {
     const reason = error instanceof Error ? error.message : "This issue could not be processed.";
-    const temporaryProviderFailure = /timeout|timed out|abort|rate.?limit|\\b429\\b|\\b502\\b|\\b503\\b|\\b504\\b|temporarily unavailable|overloaded|connection|network|fetch failed/i.test(reason);
+    const temporaryProviderFailure = /timeout|timed out|abort|rate.?limit|\\b429\\b|\\b502\\b|\\b503\\b|\\b504\\b|temporarily unavailable|overloaded|connection|network|fetch failed|AI provider|AI did not|model response|usable code change|code edits|actual code change|invalid file change/i.test(reason);
     if (temporaryProviderFailure && previousAttempts < 1) {
       // Give the other selected issues their turn first, then retry this issue
       // once. The existing result row is replaced by the retry result later.
