@@ -234,7 +234,7 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
 }
 
 
-export async function prepareCombinedIssue(fullName: string, issueNumber: number, baseTreeSha: string) {
+export async function prepareCombinedIssue(fullName: string, issueNumber: number, baseTreeSha: string, onProgress?: (stage: string, message: string) => Promise<void> | void) {
   const [issue, discussion, tree] = await Promise.all([
     githubFetch<any>("/repos/" + fullName + "/issues/" + issueNumber),
     inspectIssueDiscussion(fullName, issueNumber),
@@ -246,6 +246,7 @@ export async function prepareCombinedIssue(fullName: string, issueNumber: number
   const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
   const files = await readIssueFiles(fullName, tree.tree || [], issue);
   if (!files.length) throw new Error("No suitable source files could be read from the repository.");
+  await onProgress?.("writing_fix", "Asking the AI model for a focused fix. The model request has a 45-second overall limit.");
   const proposal = await proposeFix(issue, files, { discussion: discussion.comments || [], timeline: discussion.timeline || [], repositoryInstructions: instructions });
   if (proposal.skip) return { issueResult: { issue: issueNumber, status: "needs_attention" as const, plan: proposal.plan || [], reason: proposal.reason || "The issue needs human review." }, changes: [] as {path:string;content:string;issue:number}[] };
   const allowed = new Map(files.map((file) => [file.path, file.content]));
