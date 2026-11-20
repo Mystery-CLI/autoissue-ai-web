@@ -319,6 +319,7 @@ export async function publishPreparedCombinedBatch(args: {
   issueResults: CombinedIssueResult[]; changes: {path:string;content:string;issue:number}[];
 }) {
   const { fullName, issueNumbers, base, baseSha, baseTreeSha, jobId, issueResults, changes } = args;
+  const selectedIssueNumbers = [...new Set(issueNumbers)];
   const completed = issueResults.filter((item) => item.status === "created");
   const needsAttention = issueResults.filter((item) => item.status === "needs_attention");
   if (!changes.length) return { status: "needs_attention", reason: "No selected issue produced a safe file change.", issueResults, includedIssues: [] };
