@@ -1,15 +1,79 @@
 import OpenAI from "openai";
-import { env } from "@/lib/env";
 
-const CODING_MODEL = process.env.OPENROUTER_MODEL || "recursive/flint-v1.0:free";
+type AIProvider = {
+  name: string;
+  apiKey: string;
+  baseURL: string;
+  model: string;
+};
 
-function openRouterQuotaMessage(error: unknown): string | null {
-  const message = error instanceof Error ? error.message : String(error);
-  if (!/429|rate.?limit|free-models-per-day|quota exceeded/i.test(message)) return null;
-  if (/free-models-per-day|free model.*(daily|day)|daily.*free.*(limit|quota)/i.test(message)) {
-    return "OpenRouter daily free-model quota is exhausted. AutoIssue stopped further AI requests to avoid wasting retries. Configure a model with available credits in OPENROUTER_MODEL or wait for the free quota to reset. Original provider response: " + message;
+function getAIProviders(): AIProvider[] {
+  const providers: AIProvider[] = [];
+  if (process.env.GEMINI_API_KEY) {
+    providers.push({
+      name: "Gemini",
+      apiKey: process.env.GEMINI_API_KEY,
+      baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",
+      model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
+    });
   }
-  return "OpenRouter rate limit reached. AutoIssue stopped further AI requests instead of spending another recovery attempt. Try again after the provider limit resets. Original provider response: " + message;
+  if (process.env.GROQ_API_KEY) {
+    providers.push({
+      name: "Groq",
+      apiKey: process.env.GROQ_API_KEY,
+      baseURL: "https://api.groq.com/openai/v1",
+      model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
+    });
+  }
+  if (process.env.OPENROUTER_API_KEY) {
+    providers.push({
+      name: "OpenRouter",
+      apiKey: process.env.OPENROUTER_API_KEY,
+      baseURL: process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1",
+      model: process.env.OPENROUTER_MODEL || "recursive/flint-v1.0:free",
+    });
+  }
+  return providers;
+}
+
+function isRetryableProviderError(error: unknown): boolean {
+  const candidate = error as { status?: number; code?: string; message?: string };
+  const status = Number(candidate?.status);
+  const message = error instanceof Error ? error.message : String(error);
+  return [401, 403, 404, 408, 409, 429].includes(status)
+    || status >= 500
+    || /ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed|network error|timeout|rate.?limit|quota|temporarily unavailable|overloaded/i.test(message);
+}
+
+async function createAICompletion(request: Record<string, any>): Promise<any> {
+  const providers = getAIProviders();
+  if (!providers.length) {
+    throw new Error("No AI provider is configured. Add GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY to the deployment environment.");
+  }
+
+  const failures: string[] = [];
+  for (const provider of providers) {
+    try {
+      const client = new OpenAI({
+        apiKey: provider.apiKey,
+        baseURL: provider.baseURL,
+        timeout: 45_000,
+        maxRetries: 0,
+      });
+      return await client.chat.completions.create({
+        ...request,
+        model: provider.model,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      failures.push(provider.name + ": " + message);
+      if (!isRetryableProviderError(error)) {
+        throw new Error(provider.name + " rejected the AI request. " + message);
+      }
+    }
+  }
+
+  throw new Error("All configured AI providers are currently unavailable. " + failures.join(" | "));
 }
 
 const SYSTEM = [
@@ -50,12 +114,7 @@ async function proposeFixOnce(
   const allowed = new Map(files.map((file) => [file.path, file.content]));
   let result: any;
   try {
-    result = await client().chat.completions.create({
-      model: CODING_MODEL,
-      // OpenRouter's models parameter provides a free-model fallback if the
-      // primary coding model is unavailable or rate-limited.
-      // @ts-expect-error OpenRouter-specific parameter supported by its API.
-      models: ["openrouter/free"],
+    result = await createAICompletion({
       temperature: 0.1,
       max_tokens: 3500,
       messages: [
@@ -81,8 +140,6 @@ async function proposeFixOnce(
       ],
     });
   } catch (error) {
-    const quotaMessage = openRouterQuotaMessage(error);
-    if (quotaMessage) throw new Error(quotaMessage);
     const message = error instanceof Error ? error.message : String(error);
     if (/abort|timeout|timed out/i.test(message)) {
       throw new Error("The AI provider request timed out automatically. This was not a user cancellation. Try the issue again.");
@@ -136,11 +193,7 @@ async function proposeFixOnce(
   if (!changes) {
     await context.onProgress?.("writing_fix", "The first AI response was not usable. Recovering it once without repeating repository investigation.");
     try {
-      const repair = await client().chat.completions.create({
-        model: CODING_MODEL,
-        // OpenRouter-specific fallback routing; keep the same free-model policy.
-        // @ts-expect-error OpenRouter's API accepts the models fallback field.
-        models: ["openrouter/free"],
+      const repair = await createAICompletion({
         temperature: 0,
         max_tokens: 3500,
         messages: [
@@ -170,8 +223,6 @@ async function proposeFixOnce(
         changes = repairedChanges;
       }
     } catch (error) {
-      const quotaMessage = openRouterQuotaMessage(error);
-      if (quotaMessage) throw new Error(quotaMessage);
       const reason = error instanceof Error ? error.message : String(error);
       throw new Error("The AI response could not be recovered after one correction attempt. " + reason);
     }
