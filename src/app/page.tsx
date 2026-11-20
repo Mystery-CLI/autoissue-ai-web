@@ -11,11 +11,11 @@ type IssueProgress = { repository:string; issue:number; stage:string; message:st
 type ProgressEvent = { issue:number; stage:string; message:string };
 
 function stagePercent(stage:string) {
-  const values:Record<string,number> = { queued:5, validating:15, finding_files:35, writing_fix:65, ready_for_pr:82, saving_changes:90, creating_pr:95, completed:100, needs_attention:100 };
+  const values:Record<string,number> = { queued:5, validating:15, finding_files:35, writing_fix:65, ready_for_pr:82, saving_changes:90, creating_pr:95, completed:100, needs_attention:80 };
   return values[stage] ?? 12;
 }
 function stageLabel(stage:string) {
-  const labels:Record<string,string> = { queued:"Queued", validating:"Checking issue", finding_files:"Finding relevant files", writing_fix:"Writing the fix", ready_for_pr:"Fix prepared", saving_changes:"Saving changes", creating_pr:"Creating pull request", completed:"Solved · PR created", needs_attention:"Needs attention" };
+  const labels:Record<string,string> = { queued:"Queued", validating:"Checking issue", finding_files:"Finding relevant files", writing_fix:"Writing the fix", ready_for_pr:"Fix prepared", saving_changes:"Saving changes", creating_pr:"Creating pull request", completed:"Solved · PR created", needs_attention:"Fix attempt exhausted · review needed" };
   return labels[stage] || stage;
 }
 
@@ -93,9 +93,14 @@ export default function Home() {
       job=data.job;
       syncProgress(job.progress);
       if(job.status==="completed") break;
-      if(job.status==="failed") throw new Error(job.error||"The combined batch workflow failed.");
-      setNotice("Processed "+job.current_index+" of "+job.issue_numbers.length+" issues for "+repository+". The combined PR will be created when all issues finish…");
-      await new Promise(resolve=>setTimeout(resolve,2000));
+      if(job.status==="failed") throw new Error(job.error||"The combined batch failed.");
+      if(job.status==="running" || job.status==="finalizing") {
+        const stepResponse=await fetch("/api/fix/batch/step",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({jobId})});
+        const stepped=await readApiResponse(stepResponse);
+        if(stepped.job?.progress) syncProgress(stepped.job.progress);
+      }
+      setNotice("Processed "+(job.current_index||0)+" of "+job.issue_numbers.length+" issues for "+repository+". The combined PR will be created when all issues finish…");
+      await new Promise(resolve=>setTimeout(resolve,500));
     }
     const result=job.result||{};
     if(result.status==="created") {
@@ -192,8 +197,8 @@ export default function Home() {
           if(result.status!=="created" && !result.issueResults?.length)results.push({repository,status:"needs_attention",reason:result.reason||"No safe changes were produced."});
         } else {
           setNotice("Creating separate PRs for selected issues in "+repository+"…");
-          for(let start=0;start<approvals.length;start+=10) {
-            const chunk=approvals.slice(start,start+10);
+          for(let start=0;start<approvals.length;start+=1) {
+            const chunk=approvals.slice(start,start+1);
             const response=await fetch("/api/fix/batch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({repository,mode,approvals:chunk})});
             const data=await readProgressResponse(response,(event)=>updateIssueProgress(repository,event));
             for(const item of data.results||[])results.push({repository,...item});
