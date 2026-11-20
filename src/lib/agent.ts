@@ -42,7 +42,7 @@ export async function proposeFix(
     result = await client().chat.completions.create({
       model: process.env.OPENROUTER_MODEL || "openrouter/free",
       temperature: 0.1,
-      max_tokens: 8000,
+      max_tokens: 5000,
       messages: [
         { role: "system", content: SYSTEM },
         { role: "user", content: JSON.stringify({
