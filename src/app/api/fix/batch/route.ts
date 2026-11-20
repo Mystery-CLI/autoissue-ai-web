@@ -69,29 +69,26 @@ export async function POST(request: NextRequest) {
           emit({ type: "progress", progress });
         };
         try {
-          if (mode === "combined") {
-            throw new Error("Combined jobs must be started through the durable job endpoint.");
-          } else {
-            const results = [];
-            for (let start = 0; start < approvals.length; start += 3) {
-              const group = approvals.slice(start, start + 3);
-              const groupResults = await Promise.all(group.map(async (item: { issueNumber: number }) => {
-                try {
-                  const result = await createIssuePullRequest(repository, item.issueNumber, onProgress);
-                  if (result.status === "skipped" && !terminal.has(item.issueNumber)) {
-                    onProgress({ issue: item.issueNumber, stage: "needs_attention", message: result.reason || "This issue needs human attention." });
-                  }
-                  return { issue: item.issueNumber, ...result };
-                } catch (error) {
-                  const message = error instanceof Error ? error.message : "Fix failed.";
-                  onProgress({ issue: item.issueNumber, stage: "needs_attention", message });
-                  return { issue: item.issueNumber, status: "error", error: message };
+          const results = [];
+          for (let start = 0; start < approvals.length; start += 3) {
+            const group = approvals.slice(start, start + 3);
+            const groupResults = await Promise.all(group.map(async (item: { issueNumber: number }) => {
+              try {
+                const result = await createIssuePullRequest(repository, item.issueNumber, onProgress);
+                if (result.status === "skipped" && !terminal.has(item.issueNumber)) {
+                  onProgress({ issue: item.issueNumber, stage: "needs_attention", message: result.reason || "This issue needs human attention." });
                 }
-              }));
-              results.push(...groupResults);
-            }
-            emit({ type: "result", result: { mode, results } });
+                return { issue: item.issueNumber, ...result };
+              } catch (error) {
+                const message = error instanceof Error ? error.message : "Fix failed.";
+                onProgress({ issue: item.issueNumber, stage: "needs_attention", message });
+                return { issue: item.issueNumber, status: "error", error: message };
+              }
+            }));
+            results.push(...groupResults);
           }
+
+          emit({ type: "result", result: { mode, results } });
         } catch (error) {
           const message = error instanceof Error ? error.message : "Batch fix failed.";
           for (const item of approvals) {
