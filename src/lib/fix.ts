@@ -65,7 +65,7 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
   if (issue.state !== "open") throw new Error("This issue is no longer open.");
   if (discussion.linkedPullRequest) throw new Error("An existing linked pull request was found. Skipping to avoid duplicates.");
   if (issue.locked) throw new Error("This issue conversation is locked. AutoIssue will not modify it.");
-  progress("finding_files", "Finding the few source files most relevant to this issue.");
+  progress("finding_files", "Searching the repository for the real implementation, including alternate files if the issue reference is stale.");
   const base = repo.default_branch;
   const ref = await githubFetch<any>(`/repos/${fullName}/git/ref/heads/${encodeURIComponent(base).replaceAll("%2F", "/")}`);
   const commit = await githubFetch<any>(`/repos/${fullName}/git/commits/${ref.object.sha}`);
@@ -74,7 +74,7 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
   const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
   const contents = await readIssueFiles(fullName, tree.tree || [], issue);
   if (!contents.length) throw new Error("No suitable source files could be read. AutoIssue will not guess a fix.");
-  progress("writing_fix", "Asking the AI model for a small, direct fix.");
+  progress("writing_fix", "Attempting a focused fix using the repository-wide context and alternate implementation paths.");
   const proposal = await proposeFix(issue, contents, { discussion: discussion.comments, timeline: discussion.timeline, repositoryInstructions: instructions });
   if (proposal.skip) { progress("needs_attention", proposal.reason || "The issue needs human review."); return { status: "skipped", reason: proposal.reason }; }
   const allowed = new Map(contents.map((f) => [f.path, f.content]));
@@ -102,12 +102,18 @@ type CombinedIssueResult = { issue: number; status: "created" | "needs_attention
 async function readIssueFiles(fullName: string, tree: any[], issue: any) {
   const issueText = `${issue.title || ""}\n${issue.body || ""}`;
   const namedPaths = [...issueText.matchAll(/(?:^|\n)\s*(?:file|path)\s*:\s*[`"']?([^\n`"']+)[`"']?/gi)]
-    .map((match) => match[1].trim().replace(/\\/g, "/"));
-  const namedPathSet = new Set(namedPaths);
-  const rankedCandidates = pickFiles(tree, issue).map((file) => ({
-    ...file,
-    score: file.score + (namedPathSet.has(file.path) ? 1000 : 0),
-  })).sort((left, right) => right.score - left.score);
+    .map((match) => match[1].trim().replace(/\\/g, "/").replace(/^\.\//, ""));
+  const rankedCandidates = pickFiles(tree, issue).map((file) => {
+    const normalizedFile = file.path.toLowerCase();
+    const namedMatch = namedPaths.some((named) => {
+      const normalizedNamed = named.toLowerCase();
+      const basename = normalizedNamed.split("/").pop();
+      return normalizedFile === normalizedNamed
+        || normalizedFile.endsWith("/" + normalizedNamed)
+        || normalizedFile.split("/").pop() === basename;
+    });
+    return { ...file, score: file.score + (namedMatch ? 1000 : 0) };
+  }).sort((left, right) => right.score - left.score);
   // Explicitly named source files are authoritative candidates. Allow larger
   // components; the aggregate context budget still bounds model input.
   const candidates = rankedCandidates.filter((file) => file.size <= 24000).slice(0, 40);
@@ -128,8 +134,10 @@ async function readIssueFiles(fullName: string, tree: any[], issue: any) {
   const selected: { path: string; content: string }[] = [];
   let total = 0;
   for (const item of ranked) {
-    if (selected.length >= 10) break;
-    if (total + item.content.length > 45000) continue;
+    // Include a wider cross-repository slice so the model can locate the real
+    // owner when an issue points at an outdated or incorrect component.
+    if (selected.length >= 12) break;
+    if (total + item.content.length > 55000) continue;
     selected.push({ path: item.path, content: item.content });
     total += item.content.length;
   }
@@ -167,12 +175,12 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
   for (let start = 0; start < orderedIssues.length; start += 3) {
     const batch = orderedIssues.slice(start, start + 3);
     const batchResults = await Promise.allSettled(batch.map(async (issue) => {
-      progress(issue.number, "finding_files", "Finding the few source files most relevant to this issue.");
+      progress(issue.number, "finding_files", "Searching repository files for the actual owner of the requested behavior.");
       const index = issues.findIndex((item) => item.number === issue.number);
       const files = await readIssueFiles(fullName, tree.tree || [], issue);
       if (!files.length) throw new Error("No suitable source files could be read from the repository.");
       const discussion = discussions[index];
-      progress(issue.number, "writing_fix", "The AI model is writing a focused fix.");
+      progress(issue.number, "writing_fix", "The AI is attempting a focused fix, including an alternate implementation if the issue's file reference is stale.");
       const proposal = await proposeFix(issue, files, { discussion: discussion?.comments || [], timeline: discussion?.timeline || [], repositoryInstructions: instructions });
       return { issue, files, proposal };
     }));
@@ -246,7 +254,7 @@ export async function prepareCombinedIssue(fullName: string, issueNumber: number
   const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
   const files = await readIssueFiles(fullName, tree.tree || [], issue);
   if (!files.length) throw new Error("No suitable source files could be read from the repository.");
-  await onProgress?.("writing_fix", "Asking the AI model for a focused fix. The model request has a 45-second overall limit.");
+  await onProgress?.("writing_fix", "Attempting a focused fix across the repository context, including alternate files. The model request has a 45-second overall limit.");
   const proposal = await proposeFix(issue, files, { discussion: discussion.comments || [], timeline: discussion.timeline || [], repositoryInstructions: instructions });
   if (proposal.skip) return { issueResult: { issue: issueNumber, status: "needs_attention" as const, plan: proposal.plan || [], reason: proposal.reason || "The issue needs human review." }, changes: [] as {path:string;content:string;issue:number}[] };
   const allowed = new Map(files.map((file) => [file.path, file.content]));
