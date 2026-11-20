@@ -185,7 +185,7 @@ async function proposeFixOnce(
 export async function proposeFix(
   issue: any,
   files: { path: string; content: string }[],
-  context: { repository?: string; discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[] } = {},
+  context: { repository?: string; discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[]; onProgress?: (stage: string, message: string) => void } = {},
 ) {
   return proposeFixOnce(issue, files, context);
 }
