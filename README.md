@@ -91,6 +91,22 @@ Required Vercel environment variables:
 
 After changing environment variables, redeploy the Vercel project.
 
+## Optional second deployment on Netlify (same Supabase project)
+
+The same repository can be deployed to both Vercel and Netlify. To keep the deployments independent while using one Supabase project, Netlify uses separate token and batch-job tables. The existing Vercel tables and encryption key remain unchanged.
+
+1. Run `supabase/migrations/202611200001_netlify_isolated_data.sql` in the existing Supabase SQL Editor. This creates `autoissue_users_netlify` and `autoissue_batch_jobs_netlify`; it does not alter or delete Vercel's tables.
+2. Create a **separate GitHub OAuth App for Netlify**. A GitHub OAuth App has one callback URL, so do not change the callback URL used by the existing Vercel OAuth App. Set the Netlify app's callback to `https://YOUR-NETLIFY-DOMAIN/api/auth/github/callback`.
+3. Import the same GitHub repository into Netlify and configure the normal environment variables with Netlify's own OAuth Client ID/Secret, callback URL, session secret, and token encryption key. The Supabase URL and service-role key can be the same as Vercel's.
+4. Add these two additional Netlify environment variables:
+
+| Name | Value |
+|---|---|
+| `AUTOISSUE_USERS_TABLE` | `autoissue_users_netlify` |
+| `AUTOISSUE_BATCH_JOBS_TABLE` | `autoissue_batch_jobs_netlify` |
+
+Vercel does not need these two variables: when they are absent, the application continues using `autoissue_users` and `autoissue_batch_jobs`. Each deployment therefore stores its own GitHub tokens and batch jobs, so different encryption/session secrets cannot overwrite or invalidate the other deployment's records. Users must connect GitHub separately on each deployment.
+
 ## Local web development
 
 Requires Node.js 20. Install dependencies and create `.env.local` from `.env.example`:
