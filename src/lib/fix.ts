@@ -76,7 +76,11 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
   if (!contents.length) throw new Error("No suitable source files could be read. AutoIssue will not guess a fix.");
   progress("writing_fix", "Attempting a focused fix using the repository-wide context and alternate implementation paths.");
   const proposal = await proposeFix(issue, contents, { discussion: discussion.comments, timeline: discussion.timeline, repositoryInstructions: instructions });
-  if (proposal.skip) { progress("needs_attention", proposal.reason || "The issue needs human review."); return { status: "skipped", reason: proposal.reason }; }
+  if (proposal.skip) {
+    const reason = proposal.reason || "The issue needs human review after the repository-wide salvage attempt.";
+    progress("needs_attention", reason);
+    return { status: "needs_attention", reason };
+  }
   const allowed = new Map(contents.map((f) => [f.path, f.content]));
   const changes = proposal.changes;
   for (const change of changes) {
