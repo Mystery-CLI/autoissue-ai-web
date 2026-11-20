@@ -4,8 +4,6 @@ import { verifyIssueApproval } from "@/lib/approval";
 import { createIssuePullRequest } from "@/lib/fix";
 import { db } from "@/lib/db";
 import { startCombinedJob } from "@/lib/combined-batch-jobs";
-import { start } from "workflow/api";
-import { combinedBatchWorkflow } from "@/workflows/combined-batch";
 import { batchJobsTable } from "@/lib/tables";
 
 export const runtime = "nodejs";
@@ -48,14 +46,7 @@ export async function POST(request: NextRequest) {
 
     if (mode === "combined") {
       const job = await startCombinedJob(session.githubId, repository, approvals.map((item: any) => item.issueNumber));
-      try {
-        const run = await start(combinedBatchWorkflow, [job.id]);
-        await db.from(batchJobsTable()).update({ workflow_run_id: run.runId }).eq("id", job.id).eq("github_id", session.githubId);
-        return NextResponse.json({ jobId: job.id, runId: run.runId, status: job.status, progress: job.progress });
-      } catch (error) {
-        await db.from(batchJobsTable()).update({ status: "failed", error: error instanceof Error ? error.message : "Could not start the durable workflow." }).eq("id", job.id).eq("github_id", session.githubId);
-        throw error;
-      }
+      return NextResponse.json({ jobId: job.id, status: job.status, progress: job.progress });
     }
 
     const stream = new ReadableStream<Uint8Array>({
