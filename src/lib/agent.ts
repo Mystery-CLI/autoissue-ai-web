@@ -43,9 +43,10 @@ async function proposeFixOnce(
   try {
     result = await client().chat.completions.create({
       model: CODING_MODEL,
-      // If the pinned coding model is unavailable or rate-limited, let OpenRouter
-      // route this request to another currently available free model.
-      extra_body: { models: ["openrouter/free"] },
+      // OpenRouter's models parameter provides a free-model fallback if the
+      // primary coding model is unavailable or rate-limited.
+      // @ts-expect-error OpenRouter-specific parameter supported by its API.
+      models: ["openrouter/free"],
       temperature: 0.1,
       max_tokens: 3500,
       messages: [
