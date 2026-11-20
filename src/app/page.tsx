@@ -197,8 +197,8 @@ export default function Home() {
           if(result.status!=="created" && !result.issueResults?.length)results.push({repository,status:"needs_attention",reason:result.reason||"No safe changes were produced."});
         } else {
           setNotice("Creating separate PRs for selected issues in "+repository+"…");
-          for(let start=0;start<approvals.length;start+=10) {
-            const chunk=approvals.slice(start,start+10);
+          for(let start=0;start<approvals.length;start+=1) {
+            const chunk=approvals.slice(start,start+1);
             const response=await fetch("/api/fix/batch",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({repository,mode,approvals:chunk})});
             const data=await readProgressResponse(response,(event)=>updateIssueProgress(repository,event));
             for(const item of data.results||[])results.push({repository,...item});
