@@ -23,9 +23,33 @@ export async function POST(request: NextRequest) {
     if (error || !data) return NextResponse.json({ error: "Batch job not found." }, { status: 404 });
 
     let job = data as BatchJob;
-    if (job.status === "completed" || job.status === "failed") {
+    if (job.status === "completed") {
       return NextResponse.json({ job });
     }
+
+    // A serverless invocation can be interrupted after saving the last
+    // completed issue but before the next step is requested. Failed jobs with
+    // remaining issues are therefore resumable: retain all saved results,
+    // changes, and progress, then continue at current_index.
+    if (job.status === "failed" && job.current_index < job.issue_numbers.length) {
+      const resumed = await db.from(batchJobsTable()).update({
+        status: "running",
+        error: null,
+        updated_at: new Date().toISOString(),
+      }).eq("id", job.id).eq("github_id", session.githubId)
+        .eq("status", "failed").eq("current_index", job.current_index)
+        .select("*").maybeSingle();
+      if (resumed.error) throw new Error("Could not resume the interrupted batch: " + resumed.error.message);
+      if (!resumed.data) {
+        const latest = await db.from(batchJobsTable()).select("*")
+          .eq("id", job.id).eq("github_id", session.githubId).single();
+        if (latest.error || !latest.data) throw new Error("Could not reload the batch job.");
+        job = latest.data as BatchJob;
+      } else {
+        job = resumed.data as BatchJob;
+      }
+    }
+    if (job.status === "failed") return NextResponse.json({ job });
 
     try {
       job = await withGitHubUser(job.github_id, async () => {
