@@ -1,7 +1,7 @@
 import OpenAI from "openai";
 import { env } from "@/lib/env";
 
-const CODING_MODEL = "cohere/north-mini-code:free";
+const CODING_MODEL = "recursive/flint-v1.0:free";
 
 const SYSTEM = [
   "You are AutoIssue AI, an autonomous GitHub coding agent. Your job is to understand the approved issue and implement the requested code change, then let AutoIssue create a pull request. Do the actual engineering work; do not merely explain a plan.",
@@ -43,6 +43,9 @@ async function proposeFixOnce(
   try {
     result = await client().chat.completions.create({
       model: CODING_MODEL,
+      // If the pinned coding model is unavailable or rate-limited, let OpenRouter
+      // route this request to another currently available free model.
+      extra_body: { models: ["openrouter/free"] },
       temperature: 0.1,
       max_tokens: 3500,
       messages: [
