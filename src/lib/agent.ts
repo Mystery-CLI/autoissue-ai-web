@@ -13,7 +13,7 @@ const SYSTEM = [
 const client = () => new OpenAI({
   apiKey: env("OPENROUTER_API_KEY"),
   baseURL: process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1",
-  timeout: 40_000,
+  timeout: 120_000,
   maxRetries: 0,
 });
 
