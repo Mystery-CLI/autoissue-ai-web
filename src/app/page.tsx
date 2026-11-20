@@ -11,11 +11,11 @@ type IssueProgress = { repository:string; issue:number; stage:string; message:st
 type ProgressEvent = { issue:number; stage:string; message:string };
 
 function stagePercent(stage:string) {
-  const values:Record<string,number> = { queued:5, validating:15, finding_files:35, writing_fix:65, ready_for_pr:82, saving_changes:90, creating_pr:95, completed:100, needs_attention:100 };
+  const values:Record<string,number> = { queued:5, validating:15, finding_files:35, writing_fix:65, ready_for_pr:82, saving_changes:90, creating_pr:95, completed:100, needs_attention:80 };
   return values[stage] ?? 12;
 }
 function stageLabel(stage:string) {
-  const labels:Record<string,string> = { queued:"Queued", validating:"Checking issue", finding_files:"Finding relevant files", writing_fix:"Writing the fix", ready_for_pr:"Fix prepared", saving_changes:"Saving changes", creating_pr:"Creating pull request", completed:"Solved · PR created", needs_attention:"Needs attention" };
+  const labels:Record<string,string> = { queued:"Queued", validating:"Checking issue", finding_files:"Finding relevant files", writing_fix:"Writing the fix", ready_for_pr:"Fix prepared", saving_changes:"Saving changes", creating_pr:"Creating pull request", completed:"Solved · PR created", needs_attention:"Fix attempt exhausted · review needed" };
   return labels[stage] || stage;
 }
 
