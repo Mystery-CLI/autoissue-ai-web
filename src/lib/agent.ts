@@ -36,7 +36,7 @@ function parseModelJson(raw: string) {
 async function proposeFixOnce(
   issue: any,
   files: { path: string; content: string }[],
-  context: { repository?: string; discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[]; onProgress?: (stage: string, message: string) => void } = {},
+  context: { repository?: string; discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[]; onProgress?: (stage: string, message: string) => void | Promise<void> } = {},
 ) {
   const allowed = new Map(files.map((file) => [file.path, file.content]));
   let result: any;
@@ -123,7 +123,7 @@ async function proposeFixOnce(
   // The repair call receives the original repository context and failed response,
   // so it can correct formatting/snippets without repeating repository discovery.
   if (!changes) {
-    context.onProgress?.("writing_fix", "The first AI response was not usable. Recovering it once without repeating repository investigation.");
+    await context.onProgress?.("writing_fix", "The first AI response was not usable. Recovering it once without repeating repository investigation.");
     try {
       const repair = await client().chat.completions.create({
         model: CODING_MODEL,
