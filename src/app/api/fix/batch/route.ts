@@ -16,6 +16,17 @@ export async function GET(request: NextRequest) {
   if (!jobId || !/^[0-9a-f-]{36}$/i.test(jobId)) return NextResponse.json({ error: "A valid batch job ID is required." }, { status: 400 });
   const { data, error } = await db.from(batchJobsTable()).select("*").eq("id", jobId).eq("github_id", session.githubId).single();
   if (error || !data) return NextResponse.json({ error: "Batch job not found." }, { status: 404 });
+
+  // Older deployments could mark a newly-created job failed when the local
+  // Workflow SDK tried to write into the read-only function filesystem.
+  // Recover only that known startup failure when no issue has been advanced.
+  if (data.status === "failed" && data.current_index === 0
+    && typeof data.error === "string" && data.error.includes(".workflow-data")) {
+    const recovered = await db.from(batchJobsTable()).update({
+      status: "running", error: null, updated_at: new Date().toISOString(),
+    }).eq("id", jobId).eq("github_id", session.githubId).eq("status", "failed").select("*").maybeSingle();
+    if (recovered.data) return NextResponse.json({ job: recovered.data });
+  }
   return NextResponse.json({ job: data });
 }
 
