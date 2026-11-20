@@ -84,7 +84,12 @@ function isRetryableProviderError(error: unknown): boolean {
     || /ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed|network error|timeout|rate.?limit|quota|temporarily unavailable|overloaded/i.test(message);
 }
 
-async function createAICompletion(request: Omit<ChatCompletionCreateParamsNonStreaming, "model">) {
+async function createAICompletion(
+  request: Omit<ChatCompletionCreateParamsNonStreaming, "model">,
+  options: { timeoutMs?: number; retryRateLimits?: boolean } = {},
+) {
+  const timeoutMs = options.timeoutMs ?? 15_000;
+  const retryRateLimits = options.retryRateLimits ?? true;
   const providers = getAIProviders();
   if (!providers.length) {
     throw new Error("No AI provider is configured. Add GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY to the deployment environment.");
@@ -95,7 +100,7 @@ async function createAICompletion(request: Omit<ChatCompletionCreateParamsNonStr
     const client = new OpenAI({
       apiKey: provider.apiKey,
       baseURL: provider.baseURL,
-      timeout: 45_000,
+      timeout: timeoutMs,
       maxRetries: 0,
     });
     const payload: ChatCompletionCreateParamsNonStreaming = {
@@ -116,9 +121,14 @@ async function createAICompletion(request: Omit<ChatCompletionCreateParamsNonStr
         const candidate = error as { status?: number };
         const status = Number(candidate?.status);
         const isTransientRateLimit = status === 429 && !isDailyQuotaExhausted(error);
-        if (isTransientRateLimit && attempt === 0) {
-          await new Promise((resolve) => setTimeout(resolve, getProviderRetryDelayMs(error)));
-          continue;
+        if (isTransientRateLimit && attempt === 0 && retryRateLimits) {
+          const retryDelayMs = getProviderRetryDelayMs(error);
+          // Short cooldowns are worth one retry; long provider queues should not
+          // hold an issue job hostage when another configured provider may work.
+          if (retryDelayMs <= 2_000) {
+            await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+            continue;
+          }
         }
         break;
       }
@@ -291,7 +301,7 @@ async function proposeFixOnce(
             }),
           },
         ],
-      });
+      }, { timeoutMs: 10_000, retryRateLimits: false });
       const repairedRaw = repair.choices?.[0]?.message?.content || "";
       const repaired = parseModelJson(repairedRaw);
       const repairedChanges = applyParsed(repaired);
