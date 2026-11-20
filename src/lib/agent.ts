@@ -80,49 +80,99 @@ async function proposeFixOnce(
   }
 
   const raw = result.choices?.[0]?.message?.content || "";
-  const parsed = parseModelJson(raw);
-  const updated = new Map(allowed);
-  if (Array.isArray(parsed.edits)) {
-    for (const edit of parsed.edits.slice(0, 16)) {
-      // Keep usable edits even if another edit in the same model response is imperfect.
-      if (!edit || typeof edit.path !== "string" || !allowed.has(edit.path)) continue;
-      if (typeof edit.find !== "string" || !edit.find.length || edit.find.length > 12000
-        || typeof edit.replace !== "string" || edit.replace.length > 16000) continue;
-      const current = updated.get(edit.path)!;
-      const first = current.indexOf(edit.find);
-      // If the snippet occurs more than once, apply it to the first match rather
-      // than rejecting the entire response and losing otherwise usable work.
-      if (first < 0) continue;
-      updated.set(edit.path, current.slice(0, first) + edit.replace + current.slice(first + edit.find.length));
-    }
-  } else if (Array.isArray(parsed.changes)) {
-    // Accept complete-file output as a compatibility fallback for models that
-    // do not follow the compact edit format.
-    for (const change of parsed.changes.slice(0, 8)) {
-      if (!change || typeof change.path !== "string" || !allowed.has(change.path)
-        || typeof change.content !== "string" || change.content.length > 80000
-        || change.content.includes("\u0000")) continue;
-      updated.set(change.path, change.content);
-    }
-  } else {
-    throw new Error("The AI did not return any code edits. Try this issue again.");
+  let parsed: any;
+  let responseToUse = raw;
+  let firstError: Error | null = null;
+
+  try {
+    parsed = parseModelJson(raw);
+  } catch (error) {
+    firstError = error instanceof Error ? error : new Error(String(error));
   }
 
-  const changes = [...updated.entries()]
-    .filter(([path, content]) => content !== allowed.get(path))
-    .map(([path, content]) => ({ path, content }));
-  if (!changes.length) throw new Error("The AI did not make an actual code change. Try this issue again.");
-  if (changes.length > 8) throw new Error("The AI changed too many files in one attempt. Try this issue again.");
-  for (const change of changes) {
-    if (change.content.length > 80000 || change.content.includes("\u0000")) {
-      throw new Error("The AI returned invalid or oversized content for " + change.path + ".");
+  const applyParsed = (candidate: any) => {
+    const updated = new Map(allowed);
+    if (Array.isArray(candidate?.edits)) {
+      for (const edit of candidate.edits.slice(0, 16)) {
+        if (!edit || typeof edit.path !== "string" || !allowed.has(edit.path)) continue;
+        if (typeof edit.find !== "string" || !edit.find.length || edit.find.length > 12000
+          || typeof edit.replace !== "string" || edit.replace.length > 16000) continue;
+        const current = updated.get(edit.path)!;
+        const first = current.indexOf(edit.find);
+        if (first < 0) continue;
+        updated.set(edit.path, current.slice(0, first) + edit.replace + current.slice(first + edit.find.length));
+      }
+    } else if (Array.isArray(candidate?.changes)) {
+      for (const change of candidate.changes.slice(0, 8)) {
+        if (!change || typeof change.path !== "string" || !allowed.has(change.path)
+          || typeof change.content !== "string" || change.content.length > 80000
+          || change.content.includes("\\u0000")) continue;
+        updated.set(change.path, change.content);
+      }
     }
+    const changes = [...updated.entries()]
+      .filter(([path, content]) => content !== allowed.get(path))
+      .map(([path, content]) => ({ path, content }));
+    if (!changes.length || changes.length > 8 || changes.some((change) =>
+      change.content.length > 80000 || change.content.includes("\\u0000"))) return null;
+    return changes;
+  };
+
+  let changes = parsed ? applyParsed(parsed) : null;
+
+  // Recover once from malformed, incomplete, or non-applicable model output.
+  // The repair call receives the original repository context and failed response,
+  // so it can correct formatting/snippets without repeating repository discovery.
+  if (!changes) {
+    try {
+      const repair = await client().chat.completions.create({
+        model: CODING_MODEL,
+        // OpenRouter-specific fallback routing; keep the same free-model policy.
+        // @ts-expect-error OpenRouter's API accepts the models fallback field.
+        models: ["openrouter/free"],
+        temperature: 0,
+        max_tokens: 3500,
+        messages: [
+          {
+            role: "system",
+            content: SYSTEM + "\\n\\nYou are now recovering a previous response. Do not start a new investigation. Convert the supplied failed response into valid JSON edits using the exact source files from the original request. Preserve any valid implementation already present in the response. Return only the required JSON object.",
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              task: "Repair the failed code response into applicable edits. If the original response contains useful code, convert it into exact find/replace edits. If its snippets do not match, derive correct snippets from the supplied source files. Do not return an explanation.",
+              original_response: raw.slice(0, 24000),
+              failure: firstError?.message || "The response contained no applicable file changes.",
+              allowed_paths: [...allowed.keys()],
+              issue: { title: issue.title, body: issue.body, number: issue.number },
+              repository: context.repository || "unknown",
+              repository_files: files,
+            }),
+          },
+        ],
+      });
+      const repairedRaw = repair.choices?.[0]?.message?.content || "";
+      const repaired = parseModelJson(repairedRaw);
+      const repairedChanges = applyParsed(repaired);
+      if (repairedChanges) {
+        parsed = repaired;
+        responseToUse = repairedRaw;
+        changes = repairedChanges;
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error("The AI response could not be recovered after one correction attempt. " + reason);
+    }
+  }
+
+  if (!changes) {
+    throw new Error("The AI returned no applicable code changes after one recovery attempt. Try the issue again.");
   }
 
   return {
     skip: false,
     reason: "",
-    summary: String(parsed.summary || "Implemented a best-effort fix for issue #" + issue.number),
+    summary: String(parsed?.summary || "Implemented a best-effort fix for issue #" + issue.number),
     plan: [] as string[],
     changes,
   };
