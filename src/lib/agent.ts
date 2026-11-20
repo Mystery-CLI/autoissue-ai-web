@@ -41,7 +41,7 @@ function isRetryableProviderError(error: unknown): boolean {
   const candidate = error as { status?: number; code?: string; message?: string };
   const status = Number(candidate?.status);
   const message = error instanceof Error ? error.message : String(error);
-  return [401, 403, 404, 408, 409, 429].includes(status)
+  return [401, 403, 404, 408, 409, 413, 429].includes(status)
     || status >= 500
     || /ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed|network error|timeout|rate.?limit|quota|temporarily unavailable|overloaded/i.test(message);
 }
@@ -87,6 +87,36 @@ const SYSTEM = [
   "Make a practical best-effort implementation immediately. Do not skip merely because the issue is ambiguous or the solution is imperfect. Prefer returning at least one usable code edit over explaining limitations. Return up to 16 edits across up to 8 files. No long plan."
 ].join(" ");
 
+function compactRepositoryFiles(files: { path: string; content: string }[]) {
+  let remaining = 14_000;
+  const selected: { path: string; content: string }[] = [];
+  const candidates = files.slice(0, 8);
+
+  for (let index = 0; index < candidates.length && remaining > 0; index++) {
+    const file = candidates[index];
+    const filesLeft = candidates.length - index;
+    const allowance = Math.min(5_000, Math.max(1_000, Math.floor(remaining / filesLeft)));
+    const content = file.content.slice(0, Math.min(file.content.length, allowance));
+    if (!content) continue;
+    selected.push({ path: file.path, content });
+    remaining -= content.length;
+  }
+
+  return selected;
+}
+
+function limitContextValue(value: any, maxStringLength = 1_800): any {
+  if (typeof value === "string") return value.slice(0, maxStringLength);
+  if (Array.isArray(value)) return value.slice(-4).map((item) => limitContextValue(item, 900));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+      key,
+      limitContextValue(item, 900),
+    ]));
+  }
+  return value;
+}
+
 export type ProposedChange = { path: string; content: string };
 
 function parseModelJson(raw: string) {
@@ -107,30 +137,32 @@ async function proposeFixOnce(
   context: { repository?: string; discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[]; onProgress?: (stage: string, message: string) => void | Promise<void> | Promise<void> } = {},
 ) {
   const allowed = new Map(files.map((file) => [file.path, file.content]));
+  const modelFiles = compactRepositoryFiles(files);
+  const modelIssue = limitContextValue({
+    title: issue.title,
+    body: issue.body,
+    number: issue.number,
+    labels: issue.labels?.map((item: any) => item.name) || [],
+    state: issue.state,
+  });
+  const modelDiscussion = limitContextValue(context.discussion || []);
+  const modelTimeline = limitContextValue(context.timeline || []);
+  const modelInstructions = limitContextValue(context.repositoryInstructions || []).slice(0, 4);
   let result: any;
   try {
     result = await createAICompletion({
       temperature: 0.1,
-      max_tokens: 3500,
+      max_tokens: 1800,
       messages: [
         { role: "system", content: SYSTEM },
         { role: "user", content: JSON.stringify({
           task: "Implement this GitHub issue now. Return the best practical code change you can make from the supplied files. Do not return a plan or skip the issue merely because the solution is imperfect.",
           repository: context.repository || "unknown",
-          issue: {
-            title: issue.title,
-            body: issue.body,
-            number: issue.number,
-            labels: issue.labels?.map((item: any) => item.name) || [],
-            state: issue.state,
-          },
-          issue_discussion: (context.discussion || []).slice(-8),
-          issue_timeline: (context.timeline || []).slice(-8),
-          repository_instructions: (context.repositoryInstructions || []).slice(0, 4).map((item) => ({
-            path: item.path,
-            content: item.content.slice(0, 2500),
-          })),
-          repository_files: files.map((file) => ({ path: file.path, content: file.content })),
+          issue: modelIssue,
+          issue_discussion: modelDiscussion,
+          issue_timeline: modelTimeline,
+          repository_instructions: modelInstructions,
+          repository_files: modelFiles,
         }) },
       ],
     });
@@ -190,7 +222,7 @@ async function proposeFixOnce(
     try {
       const repair = await createAICompletion({
         temperature: 0,
-        max_tokens: 3500,
+        max_tokens: 1800,
         messages: [
           {
             role: "system",
@@ -200,12 +232,12 @@ async function proposeFixOnce(
             role: "user",
             content: JSON.stringify({
               task: "Repair the failed code response into applicable edits. If the original response contains useful code, convert it into exact find/replace edits. If its snippets do not match, derive correct snippets from the supplied source files. Do not return an explanation.",
-              original_response: raw.slice(0, 24000),
+              original_response: raw.slice(0, 8_000),
               failure: firstError?.message || "The response contained no applicable file changes.",
               allowed_paths: [...allowed.keys()],
-              issue: { title: issue.title, body: issue.body, number: issue.number },
+              issue: modelIssue,
               repository: context.repository || "unknown",
-              repository_files: files,
+              repository_files: modelFiles,
             }),
           },
         ],
