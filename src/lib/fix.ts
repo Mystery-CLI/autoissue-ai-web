@@ -16,7 +16,7 @@ function issueSearchTerms(issue: any) {
 
 async function searchCodeCandidates(fullName: string, issue: any) {
   const { words } = issueSearchTerms(issue);
-  const terms = words.filter((word) => word.length >= 4 && /^[a-z0-9_]+$/i.test(word)).slice(0, 5);
+  const terms = words.filter((word) => word.length >= 4 && /^[a-z0-9_]+$/i.test(word)).slice(0, 3);
   if (!terms.length) return [];
   // Search terms independently: GitHub's code-search AND behavior can return
   // zero results when an issue contains several related but non-co-located words.
@@ -61,7 +61,7 @@ function pickFiles(tree: any[], issue: any) {
     if (/\.(test|spec)\.[^.]+$|_test\.[^.]+$/i.test(path)) score -= 100;
     if (/^(docs|documentation)\//i.test(path)) score -= 2;
     return { ...f, score };
-  }).sort((a, b) => b.score - a.score || a.path.split("/").length - b.path.split("/").length).slice(0, 40);
+  }).sort((a, b) => b.score - a.score || a.path.split("/").length - b.path.split("/").length).slice(0, 20);
 }
 type IssueProgressEvent = { issue: number; stage: string; message: string };
 type ProgressCallback = (event: IssueProgressEvent) => void;
@@ -101,10 +101,12 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
   const commit = await githubFetch<any>(`/repos/${fullName}/git/commits/${ref.object.sha}`);
   const tree = await githubFetch<any>(`/repos/${fullName}/git/trees/${commit.tree.sha}?recursive=1`);
   if (tree.truncated) throw new Error("Repository tree is too large to safely scan in one pass. Narrow the repository or try a smaller project.");
-  const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
-  const contents = await readIssueFiles(fullName, tree.tree || [], issue);
+  const [instructions, contents] = await Promise.all([
+    loadRepositoryInstructions(fullName, tree.tree || []),
+    readIssueFiles(fullName, tree.tree || [], issue),
+  ]);
   if (!contents.length) throw new Error("No suitable source files could be read. AutoIssue will not guess a fix.");
-  progress("writing_fix", "Making a best-effort code change. If the first AI attempt fails, AutoIssue automatically tries once more before moving on.");
+  progress("writing_fix", "Generating a best-effort code change with the fixed coding model (one short attempt).");
   const proposal = await proposeFix(issue, contents, { repository: fullName, discussion: discussion.comments, timeline: discussion.timeline, repositoryInstructions: instructions });
   if (proposal.skip) {
     const reason = proposal.reason || "The issue needs human review after the repository-wide salvage attempt.";
@@ -163,7 +165,7 @@ async function readIssueFiles(fullName: string, tree: any[], issue: any) {
   }).sort((left, right) => right.score - left.score);
   // GitHub's own code search finds actual symbol/text matches; tree ranking
   // remains the fallback for repositories where code search is unavailable.
-  const candidates = rankedCandidates.filter((file) => file.size <= 30000).slice(0, 48);
+  const candidates = rankedCandidates.filter((file) => file.size <= 30000).slice(0, 20);
   const blobs = await Promise.allSettled(candidates.map(async (file) => {
     const blob = await githubFetch<any>("/repos/" + fullName + "/git/blobs/" + file.sha);
     if (blob.encoding !== "base64") return null;
@@ -183,8 +185,8 @@ async function readIssueFiles(fullName: string, tree: any[], issue: any) {
   for (const item of ranked) {
     // Include a wider cross-repository slice so the model can locate the real
     // owner when an issue points at an outdated or incorrect component.
-    if (selected.length >= 16) break;
-    if (total + item.content.length > 64000) continue;
+    if (selected.length >= 8) break;
+    if (total + item.content.length > 36000) continue;
     selected.push({ path: item.path, content: item.content });
     total += item.content.length;
   }
@@ -301,7 +303,7 @@ export async function prepareCombinedIssue(fullName: string, issueNumber: number
   const instructions = await loadRepositoryInstructions(fullName, tree.tree || []);
   const files = await readIssueFiles(fullName, tree.tree || [], issue);
   if (!files.length) throw new Error("No suitable source files could be read from the repository.");
-  await onProgress?.("writing_fix", "Attempting a focused fix across the repository context. Each issue gets up to two AI attempts, with a 120-second limit per attempt.");
+  await onProgress?.("writing_fix", "Generating a best-effort code change with the fixed coding model (one short attempt).");
   const proposal = await proposeFix(issue, files, { repository: fullName, discussion: discussion.comments || [], timeline: discussion.timeline || [], repositoryInstructions: instructions });
   if (proposal.skip) return { issueResult: { issue: issueNumber, status: "needs_attention" as const, plan: proposal.plan || [], reason: proposal.reason || "The issue needs human review." }, changes: [] as {path:string;content:string;issue:number}[] };
   const allowed = new Map(files.map((file) => [file.path, file.content]));
