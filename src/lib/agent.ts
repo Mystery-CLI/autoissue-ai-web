@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import type { ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat/completions";
 
 type AIProvider = {
   name: string;
@@ -45,7 +46,7 @@ function isRetryableProviderError(error: unknown): boolean {
     || /ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed|network error|timeout|rate.?limit|quota|temporarily unavailable|overloaded/i.test(message);
 }
 
-async function createAICompletion(request: Record<string, any>): Promise<any> {
+async function createAICompletion(request: Omit<ChatCompletionCreateParamsNonStreaming, "model">) {
   const providers = getAIProviders();
   if (!providers.length) {
     throw new Error("No AI provider is configured. Add GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY to the deployment environment.");
@@ -60,10 +61,11 @@ async function createAICompletion(request: Record<string, any>): Promise<any> {
         timeout: 45_000,
         maxRetries: 0,
       });
-      return await client.chat.completions.create({
+      const payload: ChatCompletionCreateParamsNonStreaming = {
         ...request,
         model: provider.model,
-      });
+      };
+      return await client.chat.completions.create(payload);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       failures.push(provider.name + ": " + message);
