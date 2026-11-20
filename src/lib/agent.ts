@@ -12,7 +12,7 @@ const SYSTEM = [
 const client = () => new OpenAI({
   apiKey: env("OPENROUTER_API_KEY"),
   baseURL: process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1",
-  timeout: 25_000,
+  timeout: 60_000,
   maxRetries: 0,
 });
 
@@ -20,7 +20,9 @@ export type ProposedChange = { path: string; content: string };
 
 export async function proposeFix(issue: any, files: { path: string; content: string }[], context: { discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[] } = {}) {
   const allowed = new Map(files.map((file) => [file.path, file.content]));
-  const result = await client().chat.completions.create({
+  let result: Awaited<ReturnType<ReturnType<typeof client>["chat"]["completions"]["create"]>>;
+  try {
+    result = await client().chat.completions.create({
     model: process.env.OPENROUTER_MODEL || "openrouter/free",
     temperature: 0.2,
     max_tokens: 5500,
@@ -35,7 +37,14 @@ export async function proposeFix(issue: any, files: { path: string; content: str
         repository_files: files.map((file) => ({ path: file.path, content: file.content })),
       }) },
     ],
-  }, { signal: AbortSignal.timeout(25_000) });
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/abort|timeout|timed out/i.test(message)) {
+      throw new Error("The AI provider request was interrupted or timed out automatically. This was not a user cancellation. Try the issue again.");
+    }
+    throw error;
+  }
 
   const raw = result.choices[0]?.message?.content || "";
   let parsed: any;
