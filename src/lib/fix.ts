@@ -106,8 +106,8 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
     readIssueFiles(fullName, tree.tree || [], issue),
   ]);
   if (!contents.length) throw new Error("No suitable source files could be read. AutoIssue will not guess a fix.");
-  progress("writing_fix", "Generating a best-effort code change with the fixed coding model (one short attempt).");
-  const proposal = await proposeFix(issue, contents, { repository: fullName, discussion: discussion.comments, timeline: discussion.timeline, repositoryInstructions: instructions });
+  progress("writing_fix", "Generating a best-effort code change. AutoIssue can make one recovery request if the first response is unusable.");
+  const proposal = await proposeFix(issue, contents, { repository: fullName, discussion: discussion.comments, timeline: discussion.timeline, repositoryInstructions: instructions, onProgress: (stage, message) => progress(stage, message) });
   if (proposal.skip) {
     const reason = proposal.reason || "The issue needs human review after the repository-wide salvage attempt.";
     progress("needs_attention", reason);
@@ -229,8 +229,8 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
       const files = await readIssueFiles(fullName, tree.tree || [], issue);
       if (!files.length) throw new Error("No suitable source files could be read from the repository.");
       const discussion = discussions[index];
-      progress(issue.number, "writing_fix", "The AI is attempting a focused fix. If its first attempt fails, AutoIssue automatically retries this issue once; other issues continue independently.");
-      const proposal = await proposeFix(issue, files, { repository: fullName, discussion: discussion?.comments || [], timeline: discussion?.timeline || [], repositoryInstructions: instructions });
+      progress(issue.number, "writing_fix", "The AI is generating a fix. If its response is malformed or cannot be applied, AutoIssue will try one correction without repeating repository discovery.");
+      const proposal = await proposeFix(issue, files, { repository: fullName, discussion: discussion?.comments || [], timeline: discussion?.timeline || [], repositoryInstructions: instructions, onProgress: (stage, message) => progress(issue.number, stage, message) });
       return { issue, files, proposal };
     }));
     for (let i = 0; i < batchResults.length; i++) {
@@ -304,7 +304,7 @@ export async function prepareCombinedIssue(fullName: string, issueNumber: number
   const files = await readIssueFiles(fullName, tree.tree || [], issue);
   if (!files.length) throw new Error("No suitable source files could be read from the repository.");
   await onProgress?.("writing_fix", "Generating a best-effort code change with the fixed coding model (one short attempt).");
-  const proposal = await proposeFix(issue, files, { repository: fullName, discussion: discussion.comments || [], timeline: discussion.timeline || [], repositoryInstructions: instructions });
+  const proposal = await proposeFix(issue, files, { repository: fullName, discussion: discussion.comments || [], timeline: discussion.timeline || [], repositoryInstructions: instructions, onProgress: (stage, message) => { void onProgress?.(stage, message); } });
   if (proposal.skip) return { issueResult: { issue: issueNumber, status: "needs_attention" as const, plan: proposal.plan || [], reason: proposal.reason || "The issue needs human review." }, changes: [] as {path:string;content:string;issue:number}[] };
   const allowed = new Map(files.map((file) => [file.path, file.content]));
   const staged = new Map<string, string>();
