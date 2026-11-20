@@ -1,7 +1,16 @@
 import OpenAI from "openai";
 import { env } from "@/lib/env";
 
-const CODING_MODEL = "recursive/flint-v1.0:free";
+const CODING_MODEL = process.env.OPENROUTER_MODEL || "recursive/flint-v1.0:free";
+
+function openRouterQuotaMessage(error: unknown): string | null {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!/429|rate.?limit|free-models-per-day|quota exceeded/i.test(message)) return null;
+  if (/free-models-per-day|free model.*(daily|day)|daily.*free.*(limit|quota)/i.test(message)) {
+    return "OpenRouter daily free-model quota is exhausted. AutoIssue stopped further AI requests to avoid wasting retries. Configure a model with available credits in OPENROUTER_MODEL or wait for the free quota to reset. Original provider response: " + message;
+  }
+  return "OpenRouter rate limit reached. AutoIssue stopped further AI requests instead of spending another recovery attempt. Try again after the provider limit resets. Original provider response: " + message;
+}
 
 const SYSTEM = [
   "You are AutoIssue AI, an autonomous GitHub coding agent. Your job is to understand the approved issue and implement the requested code change, then let AutoIssue create a pull request. Do the actual engineering work; do not merely explain a plan.",
@@ -72,6 +81,8 @@ async function proposeFixOnce(
       ],
     });
   } catch (error) {
+    const quotaMessage = openRouterQuotaMessage(error);
+    if (quotaMessage) throw new Error(quotaMessage);
     const message = error instanceof Error ? error.message : String(error);
     if (/abort|timeout|timed out/i.test(message)) {
       throw new Error("The AI provider request timed out automatically. This was not a user cancellation. Try the issue again.");
@@ -159,6 +170,8 @@ async function proposeFixOnce(
         changes = repairedChanges;
       }
     } catch (error) {
+      const quotaMessage = openRouterQuotaMessage(error);
+      if (quotaMessage) throw new Error(quotaMessage);
       const reason = error instanceof Error ? error.message : String(error);
       throw new Error("The AI response could not be recovered after one correction attempt. " + reason);
     }
