@@ -120,7 +120,8 @@ async function createAICompletion(
 
         const candidate = error as { status?: number };
         const status = Number(candidate?.status);
-        const isTransientRateLimit = status === 429 && !isDailyQuotaExhausted(error);
+        const isTokenRateLimit = /tokens per minute|\bTPM\b|requested\s+\d+\s*tokens?/i.test(message);
+        const isTransientRateLimit = status === 429 && !isDailyQuotaExhausted(error) && !isTokenRateLimit;
         if (isTransientRateLimit && attempt === 0 && retryRateLimits) {
           const retryDelayMs = getProviderRetryDelayMs(error);
           // Short cooldowns are worth one retry; long provider queues should not
@@ -148,14 +149,14 @@ const SYSTEM = [
 ].join(" ");
 
 function compactRepositoryFiles(files: { path: string; content: string }[]) {
-  let remaining = 14_000;
+  let remaining = 8_000;
   const selected: { path: string; content: string }[] = [];
   const candidates = files.slice(0, 8);
 
   for (let index = 0; index < candidates.length && remaining > 0; index++) {
     const file = candidates[index];
     const filesLeft = candidates.length - index;
-    const allowance = Math.min(5_000, Math.max(1_000, Math.floor(remaining / filesLeft)));
+    const allowance = Math.min(3_000, Math.max(600, Math.floor(remaining / filesLeft)));
     const content = file.content.slice(0, Math.min(file.content.length, allowance));
     if (!content) continue;
     selected.push({ path: file.path, content });
@@ -166,8 +167,8 @@ function compactRepositoryFiles(files: { path: string; content: string }[]) {
 }
 
 function limitContextValue(value: any, maxStringLength = 1_800): any {
-  if (typeof value === "string") return value.slice(0, maxStringLength);
-  if (Array.isArray(value)) return value.slice(-4).map((item) => limitContextValue(item, 900));
+  if (typeof value === "string") return value.slice(0, Math.min(maxStringLength, 700));
+  if (Array.isArray(value)) return value.slice(-2).map((item) => limitContextValue(item, 500));
   if (value && typeof value === "object") {
     return Object.fromEntries(Object.entries(value).map(([key, item]) => [
       key,
@@ -212,7 +213,7 @@ async function proposeFixOnce(
   try {
     result = await createAICompletion({
       temperature: 0.1,
-      max_tokens: 1800,
+      max_tokens: 1000,
       messages: [
         { role: "system", content: SYSTEM },
         { role: "user", content: JSON.stringify({
@@ -292,7 +293,7 @@ async function proposeFixOnce(
             role: "user",
             content: JSON.stringify({
               task: "Repair the failed code response into applicable edits. If the original response contains useful code, convert it into exact find/replace edits. If its snippets do not match, derive correct snippets from the supplied source files. Do not return an explanation.",
-              original_response: raw.slice(0, 8_000),
+              original_response: raw.slice(0, 4_000),
               failure: firstError?.message || "The response contained no applicable file changes.",
               allowed_paths: [...allowed.keys()],
               issue: modelIssue,
