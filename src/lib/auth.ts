@@ -3,6 +3,7 @@ import { env } from "@/lib/env";
 import { db } from "@/lib/db";
 import { encryptToken } from "@/lib/crypto";
 import { createSessionToken } from "@/lib/session";
+import { usersTable } from "@/lib/tables";
 
 export const STATE_COOKIE = "autoissue_oauth_state";
 
@@ -51,7 +52,7 @@ export async function finishGitHubOAuth(code: string, state: string, expectedSta
   if (!userResponse.ok) throw new Error(user.message || "Could not read the GitHub account.");
 
   const encrypted = encryptToken(tokenData.access_token);
-  const { error } = await db.from("autoissue_users").upsert({
+  const { error } = await db.from(usersTable()).upsert({
     github_id: user.id,
     github_login: user.login,
     avatar_url: user.avatar_url,

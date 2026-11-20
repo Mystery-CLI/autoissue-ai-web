@@ -6,6 +6,7 @@ import { db } from "@/lib/db";
 import { startCombinedJob } from "@/lib/combined-batch-jobs";
 import { start } from "workflow/api";
 import { combinedBatchWorkflow } from "@/workflows/combined-batch";
+import { batchJobsTable } from "@/lib/tables";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -15,7 +16,7 @@ export async function GET(request: NextRequest) {
   if (!session) return NextResponse.json({ error: "Connect GitHub first." }, { status: 401 });
   const jobId = new URL(request.url).searchParams.get("jobId");
   if (!jobId || !/^[0-9a-f-]{36}$/i.test(jobId)) return NextResponse.json({ error: "A valid batch job ID is required." }, { status: 400 });
-  const { data, error } = await db.from("autoissue_batch_jobs").select("*").eq("id", jobId).eq("github_id", session.githubId).single();
+  const { data, error } = await db.from(batchJobsTable()).select("*").eq("id", jobId).eq("github_id", session.githubId).single();
   if (error || !data) return NextResponse.json({ error: "Batch job not found." }, { status: 404 });
   return NextResponse.json({ job: data });
 }
@@ -49,10 +50,10 @@ export async function POST(request: NextRequest) {
       const job = await startCombinedJob(session.githubId, repository, approvals.map((item: any) => item.issueNumber));
       try {
         const run = await start(combinedBatchWorkflow, [job.id]);
-        await db.from("autoissue_batch_jobs").update({ workflow_run_id: run.runId }).eq("id", job.id).eq("github_id", session.githubId);
+        await db.from(batchJobsTable()).update({ workflow_run_id: run.runId }).eq("id", job.id).eq("github_id", session.githubId);
         return NextResponse.json({ jobId: job.id, runId: run.runId, status: job.status, progress: job.progress });
       } catch (error) {
-        await db.from("autoissue_batch_jobs").update({ status: "failed", error: error instanceof Error ? error.message : "Could not start the durable workflow." }).eq("id", job.id).eq("github_id", session.githubId);
+        await db.from(batchJobsTable()).update({ status: "failed", error: error instanceof Error ? error.message : "Could not start the durable workflow." }).eq("id", job.id).eq("github_id", session.githubId);
         throw error;
       }
     }

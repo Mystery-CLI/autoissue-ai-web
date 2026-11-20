@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { githubFetch } from "@/lib/github";
 import { prepareCombinedIssue, publishPreparedCombinedBatch } from "@/lib/fix";
+import { batchJobsTable } from "@/lib/tables";
 
 export type BatchJob = {
   id: string; github_id: number; repository: string; issue_numbers: number[];
@@ -16,7 +17,7 @@ export async function startCombinedJob(githubId: number, repository: string, iss
   const tree = await githubFetch<any>("/repos/" + repository + "/git/trees/" + commit.tree.sha);
   if (tree.truncated) throw new Error("Repository tree is too large to safely scan in one pass.");
   const progress = issueNumbers.map((issue) => ({ issue, stage: "queued", message: "Waiting to be processed." }));
-  const { data, error } = await db.from("autoissue_batch_jobs").insert({
+  const { data, error } = await db.from(batchJobsTable()).insert({
     github_id: githubId, repository, issue_numbers: issueNumbers, base_branch: base,
     base_sha: ref.object.sha, base_tree_sha: commit.tree.sha, progress, status: "running",
   }).select("*").single();
@@ -64,7 +65,7 @@ export async function processNextCombinedIssue(job: BatchJob) {
   }
   const nextIndex = index + 1;
   const status = nextIndex >= job.issue_numbers.length ? "finalizing" : "running";
-  const { data, error } = await db.from("autoissue_batch_jobs").update({
+  const { data, error } = await db.from(batchJobsTable()).update({
     current_index: nextIndex, issue_results: results, changes, progress, status, updated_at: new Date().toISOString(),
   }).eq("id", job.id).eq("github_id", job.github_id).eq("current_index", index).select("*").maybeSingle();
   if (error) throw new Error("Could not save issue progress: " + error.message);
@@ -78,7 +79,7 @@ export async function finalizeCombinedJob(job: BatchJob) {
   const preparingProgress = (job.progress || []).map((item: any) => item.stage === "ready_for_pr"
     ? { ...item, stage: "creating_pr", message: "Saving the combined changes and creating one pull request." }
     : item);
-  await db.from("autoissue_batch_jobs").update({ progress: preparingProgress, updated_at: new Date().toISOString() })
+  await db.from(batchJobsTable()).update({ progress: preparingProgress, updated_at: new Date().toISOString() })
     .eq("id", job.id).eq("github_id", job.github_id);
   const result = await publishPreparedCombinedBatch({
     fullName: job.repository, issueNumbers: job.issue_numbers, base: job.base_branch,
@@ -93,7 +94,7 @@ export async function finalizeCombinedJob(job: BatchJob) {
     stage: item.stage === "creating_pr" && result.status === "created" && includedIssues.includes(item.issue) ? "completed" : item.stage,
     message: item.stage === "creating_pr" ? (result.status === "created" ? "Included in the combined pull request." : "No combined pull request was created.") : item.message,
   }));
-  const { error } = await db.from("autoissue_batch_jobs").update({
+  const { error } = await db.from(batchJobsTable()).update({
     status: "completed", result, progress, updated_at: new Date().toISOString(),
   }).eq("id", job.id).eq("github_id", job.github_id);
   if (error) throw new Error("Pull request was prepared, but job completion could not be saved: " + error.message);
