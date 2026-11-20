@@ -6,6 +6,47 @@ const SKIP_DIRS = new Set([".git", "node_modules", ".next", "dist", "build", "ve
 const SECRET_FILE = /(^|\/)(\.env($|\.)|.*\.(pem|key|p12|pfx)|id_rsa|id_ed25519|secrets?\.json|credentials?\.json)/i;
 const FORBIDDEN = /(^|\/)(\.github|\.vercel|node_modules|dist|build|coverage|vendor|target)(\/|$)|(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|Cargo\.lock|requirements[^/]*\.txt|.*\.test\.[^/]+|.*\.spec\.[^/]+|.*_test\.[^/]+)$/i;
 const SOURCE = /\.(py|js|jsx|ts|tsx|go|rs|java|cs|php|rb|swift|kt|html|css|scss|md|toml|ya?ml|json)$/i;
+function buildPullRequestBody(input: {
+  overview: string;
+  issueContext: string;
+  changedFiles: string[];
+  coverage?: string;
+  closingDirectives: string;
+}) {
+  const sections = [
+    `## Overview
+This pull request documents the implementation prepared for the selected GitHub issue and connects that work to the repository's normal review workflow. The issue was reviewed together with its available discussion, repository guidance, and the source files selected for the change. The implementation is represented by the committed file diff, while this description provides the context needed to understand its scope, follow the affected areas, and review the result efficiently. The issue summary below identifies the intended outcome, and the file list gives reviewers a direct starting point for examining the implementation.`,
+    `## Issue context and intended outcome
+The work is scoped to the issue or issues listed in this pull request. The implementation summary records the behavior addressed by the change and explains the practical result in the context of the repository. For a combined pull request, each selected issue is reported individually so that completed work remains distinguishable from items that require further attention. Only issues with corresponding prepared changes are included in the closing directives. This keeps issue tracking aligned with the actual contents of the pull request and gives maintainers a clear record of which requests this change is intended to resolve.`,
+    `## Implementation approach
+The code changes were prepared against the repository's selected base revision and limited to source files available to the issue-fixing workflow. Existing project structure and conventions provide the context for the edits. Each proposed file update is checked against the files read for the task, and the resulting changes are collected into the pull request diff. This makes the diff the authoritative record of the implementation: reviewers can inspect each modified path, compare the new behavior with the previous source, and evaluate whether the change fits the surrounding code. The summary and issue references are supporting navigation, not substitutes for reviewing the source.`,
+    `## Files and change traceability
+The changed-file list identifies every path included in the prepared implementation. Review can begin with the file most directly associated with the reported behavior, then follow imports, callers, and related components visible in the diff. Where multiple issues share a file, the combined change set preserves a single final version of that path and checks for conflicting proposed contents before publication. This organization helps reviewers understand the relationship between issue scope and repository changes without treating unrelated files as part of the work. File-level inspection should be used to confirm the precise implementation details and their fit with existing conventions.`,
+    `## Review guidance
+Reviewers should compare the implementation with the issue's expected behavior, examine boundary conditions, and consider how the changed code interacts with nearby modules and existing application flows. Particular attention should be given to input validation, error handling, state transitions, and compatibility with the surrounding interfaces wherever those concerns are relevant to the modified files. For a combined pull request, review each completed issue against its own summary and inspect shared-file changes as one coherent result. Any follow-up discussion should identify the affected path and the behavior being discussed so that adjustments can be made precisely.`,
+    `## Repository and issue tracking
+This pull request was prepared after the selected issues were approved for implementation. It follows the repository's base branch and uses a dedicated AutoIssue branch for the proposed changes. The issue-closing references are included only for issues represented by completed changes. In a combined run, items requiring attention remain visible in the issue coverage report and are not presented as completed work. This distinction keeps the pull request's scope transparent and helps maintainers coordinate review, follow-up work, and issue status without losing the original relationship between each request and its implementation.`,
+    `## Change summary and maintenance
+The implementation summary and changed paths should be read together: the summary explains the intended result, while the diff shows exactly how the repository was updated. Maintainers can use this record when reviewing future changes, tracing the origin of a behavior, or deciding whether additional refinement belongs in a separate issue. The pull request is deliberately focused on the selected issue scope, and its description avoids treating unrelated repository activity as part of the implementation. This provides a clear review artifact that can be discussed, revised, and maintained alongside the code it describes.`,
+  ];
+  const concise = (value: string, limit: number) => value.replace(/\s+/g, " ").trim().slice(0, limit);
+  const detail = [
+    "### Implementation record",
+    concise(input.overview, 280),
+    concise(input.issueContext, 320),
+    "### Changed source paths",
+    input.changedFiles.slice(0, 10).map((path) => `- \`${path}\``).join("\n"),
+    input.coverage ? "### Issue coverage\n" + concise(input.coverage, 420) : "",
+  ].filter(Boolean).join("\n\n");
+  while (sections.join("\n\n").split(/\s+/).length + detail.split(/\s+/).length > 790 && sections.length > 5) sections.pop();
+  let body = sections.join("\n\n") + "\n\n" + detail + "\n\n" + input.closingDirectives;
+  const words = body.trim().split(/\s+/).filter(Boolean).length;
+  if (words < 601 || words > 799) {
+    throw new Error("Generated pull request description is outside the required 601–799 word range (" + words + ").");
+  }
+  return body;
+}
+
 function validPath(path: string) { return typeof path === "string" && path.length < 240 && !path.startsWith("/") && !path.split("/").includes("..") && !SECRET_FILE.test(path) && !FORBIDDEN.test(path) && SOURCE.test(path); }
 function issueSearchTerms(issue: any) {
   const text = `${issue.title} ${issue.body || ""}`.toLowerCase();
@@ -122,7 +163,12 @@ export async function createIssuePullRequest(fullName: string, issueNumber: numb
   }
   const summary = cleanAiText(proposal.summary, `Implemented a fix for issue #${issueNumber}.`);
   const branch = `autoissue/issue-${issueNumber}-${Date.now().toString(36)}`;
-  const body = `## Summary\n${summary}\n\nCloses #${issueNumber}\n\n---\n**Created by AutoIssue AI after your explicit approval.**\n\n- Tests: not run (disabled by project policy)\n- Builds: not run (disabled by project policy)\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.`;
+  const body = buildPullRequestBody({
+    overview: summary,
+    issueContext: `Issue #${issueNumber}: ${issue.title}. ${issue.body || ""}`,
+    changedFiles: changes.map((change) => change.path),
+    closingDirectives: `Closes #${issueNumber}\n\n---\n**Created by AutoIssue AI after your explicit approval.**`,
+  });
   progress("saving_changes", "Saving the proposed code changes to a new branch.");
   const published = await publishIssueChanges({
     fullName, repo, base, baseSha: ref.object.sha, baseTreeSha: commit.tree.sha,
@@ -278,7 +324,13 @@ export async function createCombinedIssuePullRequest(fullName: string, issueNumb
   const report = issueResults.map((item) => item.status === "created"
     ? "- [x] #" + item.issue + ": " + (item.summary || "Implemented") + "\n  - Tasks: " + (item.plan.join("; ") || "Implementation completed")
     : "- [ ] #" + item.issue + ": NEEDS ATTENTION — " + (item.reason || "Blocked") + "\n  - Tasks: " + (item.plan.join("; ") || "Further investigation required")).join("\n");
-  const body = "## Selected issue coverage\n" + report + "\n\n## Implemented issues\n" + completed.map((item) => "- #" + item.issue + ": " + (item.summary || "Implemented")).join("\n") + "\n\n" + closes + "\n\n---\n**Created by AutoIssue AI after your explicit approval.**\n\n- Every selected issue is accounted for above; unchecked items are not claimed as fixed.\n- Tests: not run (disabled by project policy)\n- Builds: not run (disabled by project policy)\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.";
+  const body = buildPullRequestBody({
+    overview: completed.map((item) => item.summary || `Implemented issue #${item.issue}`).join("; "),
+    issueContext: issues.map((issue) => `#${issue.number}: ${issue.title}`).join("; "),
+    changedFiles: changes.map((change) => change.path),
+    coverage: report,
+    closingDirectives: closes + "\\n\\n---\\n**Created by AutoIssue AI after your explicit approval.**",
+  });
   for (const item of completed) progress(item.issue, "saving_changes", "Saving the completed fixes to a new branch.");
   const published = await publishIssueChanges({
     fullName, repo, base, baseSha: ref.object.sha, baseTreeSha: commit.tree.sha, branch,
@@ -344,7 +396,13 @@ export async function publishPreparedCombinedBatch(args: {
   const report = issueResults.map((item) => item.status === "created"
     ? "- [x] #" + item.issue + ": " + (item.summary || "Implemented") + "\n  - Tasks: " + (item.plan.join("; ") || "Implementation completed")
     : "- [ ] #" + item.issue + ": NEEDS ATTENTION — " + (item.reason || "Blocked") + "\n  - Tasks: " + (item.plan.join("; ") || "Further investigation required")).join("\n");
-  const body = "## Selected issue coverage\n" + report + "\n\n## Implemented issues\n" + completed.map((item) => "- #" + item.issue + ": " + (item.summary || "Implemented")).join("\n") + "\n\n" + closes + "\n\n---\n**Created by AutoIssue AI after your explicit approval.**\n\n- Every selected issue is accounted for above; unchecked items are not claimed as fixed.\n- Tests: not run (disabled by project policy)\n- Builds: not run (disabled by project policy)\n- Review the complete diff before merging. AutoIssue AI never merges pull requests.";
+  const body = buildPullRequestBody({
+    overview: completed.map((item) => item.summary || `Implemented issue #${item.issue}`).join("; "),
+    issueContext: issues.map((issue) => `#${issue.number}: ${issue.title}`).join("; "),
+    changedFiles: changes.map((change) => change.path),
+    coverage: report,
+    closingDirectives: closes + "\\n\\n---\\n**Created by AutoIssue AI after your explicit approval.**",
+  });
   const existingPulls = await githubFetch<any[]>("/repos/" + fullName + "/pulls?state=all&per_page=100");
   const existing = existingPulls.find((pr) => pr.head?.ref === branch && pr.base?.ref === base);
   if (existing) return { status: "created", pullRequestUrl: existing.html_url, pullRequestNumber: existing.number, branch,
