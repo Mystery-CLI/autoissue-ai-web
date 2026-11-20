@@ -15,7 +15,7 @@ function getAIProviders(): AIProvider[] {
       name: "Gemini",
       apiKey: process.env.GEMINI_API_KEY,
       baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",
-      model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
+      model: process.env.GEMINI_MODEL || "gemini-3.8-flash",
     });
   }
   if (process.env.GROQ_API_KEY) {
@@ -37,6 +37,44 @@ function getAIProviders(): AIProvider[] {
   return providers;
 }
 
+function getProviderRetryDelayMs(error: unknown): number {
+  const candidate = error as {
+    headers?: { get?: (name: string) => string | null };
+    message?: string;
+  };
+  const retryAfterMs = Number(candidate?.headers?.get?.("retry-after-ms"));
+  if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    return Math.min(Math.max(retryAfterMs, 1_000), 15_000);
+  }
+
+  const retryAfter = candidate?.headers?.get?.("retry-after");
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(Math.max(seconds * 1_000, 1_000), 15_000);
+    }
+    const dateDelay = Date.parse(retryAfter) - Date.now();
+    if (Number.isFinite(dateDelay) && dateDelay > 0) {
+      return Math.min(Math.max(dateDelay, 1_000), 15_000);
+    }
+  }
+
+  const message = error instanceof Error ? error.message : String(error);
+  const match = message.match(/try again in\s+([\d.]+)\s*s/i);
+  if (match) {
+    const seconds = Number(match[1]);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(Math.max(seconds * 1_000, 1_000), 15_000);
+    }
+  }
+  return 5_000;
+}
+
+function isDailyQuotaExhausted(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /free-models-per-day|per-day limit|daily (?:request|token) limit/i.test(message);
+}
+
 function isRetryableProviderError(error: unknown): boolean {
   const candidate = error as { status?: number; code?: string; message?: string };
   const status = Number(candidate?.status);
@@ -54,23 +92,33 @@ async function createAICompletion(request: Omit<ChatCompletionCreateParamsNonStr
 
   const failures: string[] = [];
   for (const provider of providers) {
-    try {
-      const client = new OpenAI({
-        apiKey: provider.apiKey,
-        baseURL: provider.baseURL,
-        timeout: 45_000,
-        maxRetries: 0,
-      });
-      const payload: ChatCompletionCreateParamsNonStreaming = {
-        ...request,
-        model: provider.model,
-      };
-      return await client.chat.completions.create(payload);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      failures.push(provider.name + ": " + message);
-      if (!isRetryableProviderError(error)) {
-        throw new Error(provider.name + " rejected the AI request. " + message);
+    const client = new OpenAI({
+      apiKey: provider.apiKey,
+      baseURL: provider.baseURL,
+      timeout: 45_000,
+      maxRetries: 0,
+    });
+    const payload: ChatCompletionCreateParamsNonStreaming = {
+      ...request,
+      model: provider.model,
+    };
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await client.chat.completions.create(payload);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        failures.push(provider.name + ": " + message);
+        if (!isRetryableProviderError(error)) break;
+
+        const candidate = error as { status?: number };
+        const status = Number(candidate?.status);
+        const isTransientRateLimit = status === 429 && !isDailyQuotaExhausted(error);
+        if (isTransientRateLimit && attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, getProviderRetryDelayMs(error)));
+          continue;
+        }
+        break;
       }
     }
   }
