@@ -38,7 +38,6 @@ export async function processNextCombinedIssue(job: BatchJob) {
     else progress.push(next);
   };
   const results = [...(job.issue_results || [])];
-  const previousResultIndex = results.findIndex((item: any) => item.issue === issueNumber);
   const changes = [...(job.changes || [])];
   const saveIssueResult = (result: any) => {
     const existingIndex = results.findIndex((item: any) => item.issue === issueNumber);
