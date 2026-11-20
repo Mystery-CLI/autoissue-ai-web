@@ -36,7 +36,7 @@ function parseModelJson(raw: string) {
 async function proposeFixOnce(
   issue: any,
   files: { path: string; content: string }[],
-  context: { repository?: string; discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[]; onProgress?: (stage: string, message: string) => void | Promise<void> } = {},
+  context: { repository?: string; discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[]; onProgress?: (stage: string, message: string) => void | Promise<void> | Promise<void> } = {},
 ) {
   const allowed = new Map(files.map((file) => [file.path, file.content]));
   let result: any;
@@ -185,7 +185,7 @@ async function proposeFixOnce(
 export async function proposeFix(
   issue: any,
   files: { path: string; content: string }[],
-  context: { repository?: string; discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[]; onProgress?: (stage: string, message: string) => void } = {},
+  context: { repository?: string; discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[]; onProgress?: (stage: string, message: string) => void | Promise<void> } = {},
 ) {
   return proposeFixOnce(issue, files, context);
 }
