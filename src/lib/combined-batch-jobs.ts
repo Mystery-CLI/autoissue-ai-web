@@ -58,7 +58,10 @@ export async function processNextCombinedIssue(job: BatchJob) {
       previousAttempts > 0 ? "retrying" : "validating",
       previousAttempts > 0 ? "Retrying this issue after a temporary AI/provider failure." : "Checking issue status and existing pull requests.",
     );
-    await persistProgress("finding_files", "Finding the few source files relevant to this issue.");
+    await persistProgress(
+      previousAttempts > 0 ? "retrying" : "finding_files",
+      previousAttempts > 0 ? "Retrying this issue: searching the repository again." : "Finding the few source files relevant to this issue.",
+    );
     const prepared = await prepareCombinedIssue(job.repository, issueNumber, job.base_tree_sha, persistProgress);
     if (prepared.issueResult.status === "needs_attention") {
       saveIssueResult(prepared.issueResult);
