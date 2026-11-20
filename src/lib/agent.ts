@@ -31,7 +31,7 @@ function parseModelJson(raw: string) {
   throw new Error("The AI did not return a usable code change. Try this issue again.");
 }
 
-export async function proposeFix(
+async function proposeFixOnce(
   issue: any,
   files: { path: string; content: string }[],
   context: { repository?: string; discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[] } = {},
@@ -140,4 +140,33 @@ export async function proposeFix(
     plan: [] as string[],
     changes,
   };
+}
+
+
+/**
+ * Give each issue one automatic second attempt when the model call or its
+ * response fails. This wrapper is shared by individual and combined issue
+ * workflows, so one failed issue does not prevent the others from proceeding.
+ */
+export async function proposeFix(
+  issue: any,
+  files: { path: string; content: string }[],
+  context: { repository?: string; discussion?: any[]; timeline?: any[]; repositoryInstructions?: { path: string; content: string }[] } = {},
+) {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const proposal = await proposeFixOnce(issue, files, context);
+      if (proposal.skip && attempt === 1) {
+        // A first-pass "skip" can be an overly cautious model response.
+        lastError = new Error(proposal.reason || "The AI did not produce a code change.");
+        continue;
+      }
+      return proposal;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  const message = lastError instanceof Error ? lastError.message : String(lastError || "Unknown AI error");
+  throw new Error("AutoIssue tried this issue twice but could not produce a code change. Last attempt: " + message);
 }
